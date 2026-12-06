@@ -20,11 +20,17 @@ pub fn launch_request(args: impl IntoIterator<Item = impl Into<PathBuf>>) -> Lau
     let mut tray = false;
     let mut paths = Vec::new();
     for arg in args.into_iter().skip(1).map(Into::into) {
-        if arg.as_os_str() == "--tray" { tray = true; }
-        else if arg.is_absolute() { paths.push(arg); }
+        if arg.as_os_str() == "--tray" {
+            tray = true;
+        } else if arg.is_absolute() {
+            paths.push(arg);
+        }
     }
     // A shortcut drop is a background job, including when Matcha was closed.
-    LaunchRequest { show_window: !tray && paths.is_empty(), paths }
+    LaunchRequest {
+        show_window: !tray && paths.is_empty(),
+        paths,
+    }
 }
 
 pub fn forward(app: &tauri::AppHandle, args: Vec<String>) {
@@ -38,7 +44,10 @@ pub fn forward(app: &tauri::AppHandle, args: Vec<String>) {
 }
 
 #[tauri::command]
-pub fn take_vpk_drops(webview: tauri::Webview, drops: tauri::State<'_, Drops>) -> Result<Vec<PathBuf>, String> {
+pub fn take_vpk_drops(
+    webview: tauri::Webview,
+    drops: tauri::State<'_, Drops>,
+) -> Result<Vec<PathBuf>, String> {
     crate::browser::require_shell(&webview)?;
     Ok(std::mem::take(&mut *drops.0.lock().unwrap()))
 }

@@ -14,12 +14,8 @@
   import DllCover from '../components/DllCover.svelte';
   import DllSourceDialog from '../components/DllSourceDialog.svelte';
   import LocalRender from '../components/LocalRender.svelte';
-  import { askAgent } from '../plugins/intake';
   import DllEnvStrip from '../components/DllEnvStrip.svelte';
   import DllModuleCard from '../components/DllModuleCard.svelte';
-  import RecordedDllDetails from '../components/RecordedDllDetails.svelte';
-  import { recordEnabled, recordStatus } from '../plugins/recorded-dll';
-  import RecordedDllSwitch from '../components/RecordedDllSwitch.svelte';
   import DllOffers from '../components/DllOffers.svelte';
   import DllUpdates from '../components/DllUpdates.svelte';
   import DllModuleRow from '../components/DllModuleRow.svelte';
@@ -45,10 +41,9 @@
   let gamePath = $state('');
   let sources = $state<DllSourceDialog>();
 
-  const all = $derived(dllCatalogs([...app.plugins, ...app.availablePlugins], app.platforms, app.externalPacks));
+  const all = $derived(dllCatalogs([...app.plugins, ...app.availablePlugins]));
   const features = $derived([...new Map(all.flatMap(c => c.plugins).map(p => [p.id, p])).values()]);
-  const records = $derived(all.flatMap(c=>c.record?[c.record]:[]));
-  const counts = $derived({ all: features.length+records.length, enabled: features.filter(p => p.installed !== false && p.enabled).length+records.filter(recordEnabled).length, available: features.filter(p => p.installed === false).length+records.filter(p=>p.state==='absent').length });
+  const counts = $derived({ all: features.length, enabled: features.filter(p => p.installed !== false && p.enabled).length, available: features.filter(p => p.installed === false).length });
   const catalog = $derived(all.find(c => c.id === catalogId));
   const feature = $derived(catalog?.plugins.find(p => p.id === featureId));
   const featureContext = $derived(catalog && feature ? [catalog.title, catalog.collections.find(c => c.plugins.some(p => p.id === feature.id) && c.id !== 'all')?.title].filter(Boolean).join(' / ') : '');
@@ -61,19 +56,14 @@
   const shelves = $derived(all.map(c => {
     const named = !!q && [c.title, c.author, c.summary].join(' ').toLowerCase().includes(q);
     const plugins = c.plugins.filter(p => (named || hit(p)) && keep(p));
-    const r = c.record;
-    const record = r && (!q || named || r.files.some(f=>f.path.toLowerCase().includes(q))) &&
-      (filter==='all' || (filter==='enabled'?recordEnabled(r):r.state==='absent')) ? r : undefined;
-    return { c, plugins, record };
-  }).filter(s => s.plugins.length || s.record || (!q && filter === 'all' && s.c.platform))
-    // 有功能的合集在前，空的外部平台垫底
-    .sort((a, b) => Number(!a.plugins.length) - Number(!b.plugins.length)));
+    return { c, plugins };
+  }).filter(s => s.plugins.length));
   const groups = $derived(catalog?.collections.filter(c => c.plugins.length) ?? []);
 
   async function top() { await tick(); scroller?.scrollTo({ top: 0 }); }
   function openCatalog(id: string) { libraryOpen = false; catalogId = id; featureId = null; group = null; void top(); }
   function openFeature(c: DllCatalog, id: string) { libraryOpen = false; catalogId = c.id; featureId = id; void top(); }
-  function home() { libraryOpen = false; catalogId = null; featureId = null; group = null; app.platformOpen = null; void top(); }
+  function home() { libraryOpen = false; catalogId = null; featureId = null; group = null; void top(); }
   function back() { if (feature) featureId = null; else home(); void top(); }
   /** 更新条里点模组名：找到它所在的合集再打开 */
   function openPlugin(id: string) { const c = all.find(c => c.plugins.some(p => p.id === id)); if (c) openFeature(c, id); }
@@ -84,8 +74,8 @@
     addMenu = { x: r.right - 220, y: r.bottom + 6, items: [
       { label: '本机 DLL / ZIP / 文件夹', icon: FilePlus, hint: '直接导入', run: () => sources?.show('local') },
       { kind: 'sep' },
-      { label: 'GitHub 仓库', icon: GitBranch, hint: '茶茶整理', run: () => sources?.show('github') },
-      { label: '创意工坊链接', icon: Globe, hint: '茶茶整理', run: () => sources?.show('workshop') },
+      { label: 'GitHub 仓库', icon: GitBranch, hint: '下载发行包', run: () => sources?.show('github') },
+      { label: '创意工坊链接', icon: Globe, hint: '下载发行包', run: () => sources?.show('workshop') },
     ] };
   }
   async function browseGame() { try { const dir = await pickDirectory('选择 Left 4 Dead 2 根目录'); if (dir) { gamePath = dir; await app.selectGame(dir); } } catch (e) { app.error = errorText(e); } }
@@ -111,15 +101,15 @@
     {#key feature.id}<DllFeatureDetail p={feature} context={featureContext}/>{/key}
   {:else if catalog}
     <!-- 合集主页：介绍 + 按小合集分组的功能 -->
-    <header class="catalog-hero" class:solo={!catalog.cover && !catalog.platform && !catalog.record}>
+    <header class="catalog-hero" class:solo={!catalog.cover}>
       <div class="text">
-        <div class="eyebrow">{catalog.record ? 'DLL 模组' : catalog.platform ? '平台模组' : catalog.id === 'local-library' ? '本机文件' : '合集'}</div>
+        <div class="eyebrow">{catalog.id === 'local-library' ? '本机文件' : '合集'}</div>
         <h1>{catalog.title}</h1>
         <p class="byline">{catalog.author}<span>{featureCount(catalog)} 个功能 · {enabledCount(catalog)} 个启用</span></p>
         <p class="summary">{catalog.summary}</p>
         {#if catalog.id === 'local-library'}<div class="actions"><button class="btn" onclick={() => sources?.show('github')}><Plus size={14}/>添加来源</button><button class="btn ghost" onclick={() => sources?.show('local')}><Package size={14}/>本地文件</button></div>{/if}
       </div>
-      {#if catalog.cover || catalog.platform || catalog.record}<div class="art"><DllCover title={catalog.title} source={catalog.cover} platformId={catalog.record?.id ?? catalog.platform?.id} kind="catalog"/></div>{/if}
+      {#if catalog.cover}<div class="art"><DllCover title={catalog.title} source={catalog.cover} kind="catalog"/></div>{/if}
     </header>
     {#if catalog.description && catalog.description !== catalog.summary}<div class="intro"><RichText text={catalog.description}/></div>{/if}
     {#if groups.length > 1}
@@ -128,15 +118,14 @@
         {#each groups as g (g.id)}<button role="tab" aria-selected={group === g.id} class:on={group === g.id} onclick={() => group = g.id}>{g.title} <span>{g.plugins.length}</span></button>{/each}
       </div>
     {/if}
-    {#if catalog.record}<RecordedDllDetails p={catalog.record}/>{:else}
     {#each groups.filter(g => !group || g.id === group) as g (g.id)}
       <section class="group">
         {#if g.id !== 'all' || groups.length > 1}<header><h2>{g.title}</h2><p>{g.summary}</p></header>{/if}
         {@render rows(catalog, g.plugins)}
       </section>
     {:else}
-      <p class="empty">{catalog.id === 'local-library' ? '尚未导入 DLL。' : catalog.platform ? catalog.description : '这个合集还没有功能。'}</p>
-    {/each}{/if}
+      <p class="empty">{catalog.id === 'local-library' ? '尚未导入 DLL。' : '这个合集还没有功能。'}</p>
+    {/each}
   {:else}
     <!-- 总览：一行标题 → 一条运行环境 → 筛选 → 按合集分组的卡片 -->
     <header class="head">
@@ -164,21 +153,14 @@
       <label class="search"><Search size={15}/><input aria-label="搜索 DLL 功能或合集" bind:value={query} placeholder="搜索功能、合集或作者"/>{#if query}<button class="clear" aria-label="清空搜索" onclick={() => query = ''}><X size={14}/></button>{/if}</label>
     </div>
 
-    {#each shelves as { c, plugins, record } (c.id)}
+    {#each shelves as { c, plugins } (c.id)}
         <section class="shelf">
           <header class="shelf-head">
             <button class="shelf-title" title={c.summary} onclick={() => openCatalog(c.id)}>{c.title}<ChevronRight size={15}/></button>
             <span class="shelf-meta">{enabledCount(c)} / {featureCount(c)} 已启用</span>
             {#if plugins.length > SHELF || c.collections.length > 1}<button class="all" onclick={() => openCatalog(c.id)}>全部 {c.plugins.length} 个<ArrowRight size={13}/></button>{/if}
           </header>
-          {#if record}
-            <div class="rows"><DllModuleCard name={record.name} sub={[record.version && 'v'+record.version,record.author].filter(Boolean).join(' · ') || '本地 DLL'}
-              off={record.control?.enabled===false} state={{text:recordStatus(record),tone:record.runtime==='loaded'?'live':recordEnabled(record)?'next':'muted'}}
-              onopen={()=>openCatalog(c.id)}>
-              {#snippet cover()}<DllCover title={record.name} platformId={record.id} kind="module"/>{/snippet}
-              {#snippet control()}{#if record.control && record.state!=='absent'}<RecordedDllSwitch p={record}/>{:else}<button class="btn sm" aria-label={'管理 '+record.name} onclick={()=>openCatalog(c.id)}>管理</button>{/if}{/snippet}
-            </DllModuleCard></div>
-          {:else if plugins.length}
+          {#if plugins.length}
             {@render rows(c, plugins.slice(0, SHELF))}
           {:else}
             <button class="blank" onclick={() => openCatalog(c.id)}><span>{c.description}</span><ArrowRight size={14}/></button>
@@ -214,7 +196,6 @@
     <section>
       <div class="rh"><div class="section-label">Matcha 加载器</div><span class="tag">{RUNTIME[app.runtime.status] ?? app.runtime.status}</span><span class="grow"></span><span class="conn">{app.runtime.connected ? `● 已连接 · PID ${app.game.pid}` : '○ 等待游戏连接'}</span></div>
       <p class="mono small">ABI {app.runtime.apiVersion} · x86 · {app.runtime.phase} · {app.runtime.dir}</p>
-       {#if app.runtime.host==='legacy-dxvk'}<p class="small">旧版加载器使用渲染入口。先恢复原入口，启用 L4N 后可用子插件方式重新启用 Matcha。</p>{/if}
       <div class="row">
         {#if app.runtime.status === 'absent' && app.nativeLibraries?.l4n.enabled}<button class="btn primary" disabled={!app.game.installed || app.game.running || !!app.busy} onclick={() => app.installRuntime()}>部署 Matcha 加载器</button>{/if}
         {#if app.runtime.status === 'restored'}<button class="btn primary" disabled={app.game.running || !!app.busy} onclick={() => app.resumeRuntime()}>重新启用加载器</button>{/if}
@@ -225,9 +206,6 @@
     </section>
     <section><div class="section-label">DXVK · 本机渲染入口</div>
       <LocalRender entries={app.nativeLibraries?.dxvk.entries} details/>
-      {#if app.nativeLibraries?.dxvk.entries?.some(e=>e.kind==='unknown' || e.kind==='dxvk' && !e.version) || app.nativeLibraries?.l4n.installed && !app.nativeLibraries.l4n.version}
-        <button class="btn sm" onclick={()=>{env?.close();askAgent('请只读核对当前游戏目录的 L4N、默认 d3d9.dll 和 bin/dxvk_d3d9.dll 的本机版本。区分文件和历史日志，报告证据，保持原文件。')}}>请茶茶核对版本</button>
-      {/if}
     </section>
     {#if app.issues.length}
       <section>
@@ -248,11 +226,11 @@
   <div class="body">
     <section><h3>快速开始<span class="ch">第 1 章</span></h3><p>先用自带的「物资雷达」走一遍完整流程：在本页点它的「安装」，「抹茶模组设置」会一起装上；打开开关，回主页用「L4N 平台」启动，进游戏按 Ctrl F7 选「物资雷达」。再回来点它的卡片，看 presentation 写出来的详情页长什么样。</p><p>做自己的模组，复制 demo.hello 起步：换成自己的 ID、显示名和作者，让 DLL 返回的 id、version 与 manifest 一致，构建后从「添加 → 本机 DLL / ZIP / 文件夹」导入。</p></section>
     <section><h3>一个功能，一个包<span class="ch">第 2–3 章</span></h3><p>目录里放 plugin.dll 和 manifest.json，封面、图片、游戏素材按需加。ID 用你自己的前缀（如 ragdoll.supply-radar），发布后保持不变；同一功能放进多个小合集时共享启停。</p></section>
-    <section><h3>动作与结果<span class="ch">第 4 章</span></h3><p>在 actions 里声明动作和参数，详情页自动生成控件，写操作先经玩家确认，茶茶也用同一套动作。结果带上 flare.report.v1 就显示成报表。</p></section>
+    <section><h3>动作与结果<span class="ch">第 4 章</span></h3><p>在 actions 里声明动作和参数，详情页自动生成控件，写操作先经玩家确认。结果带上 flare.report.v1 就显示成报表。</p></section>
     <section><h3>详情页由你编排<span class="ch">第 5 章</span></h3><p>都写在 presentation 里：catalog / collections 决定放进哪个合集，hero 选头图版式和强调色，page 按顺序排内容块：文字、图片、截图墙、前后对比、按键、步骤、提示、参数表、更新记录、链接、致谢、视频。</p><p>图片用包内相对路径（PNG / JPEG / WebP / GIF，4 MiB 内），链接只收 https，文字一律按纯文本显示。</p></section>
     <section><h3>游戏内设置<span class="ch">第 6 章</span></h3><p>声明依赖 flare.game-ui，在 init 里注册模块，就会出现在 Ctrl F7 菜单里。用默认控件，或接管成自己的编辑器。</p></section>
     <section><h3>写代码<span class="ch">第 7–8 章</span></h3><p>x86 DLL 导出 L4P_GetPluginApi，身份和版本与 manifest 一致。要游戏帧、实体、绘制、声音或素材，依赖 beacon.source。</p></section>
-    <section><h3>交付与更新<span class="ch">第 9.1 章</span></h3><p>一个功能发一个 ZIP，在「添加」里直接导入，首次默认停用；普通 DLL 和缺文件的包交给茶茶整理。同一个 ID 再导入就是更新：旧包整体备份，兼容的设置和启停保留。</p><p>在 developer.updates 指向 GitHub Release，玩家装的本地 ZIP 也能收到新版提醒；附件 label 写 matcha-signer:证书指纹，换签或撤签会在下载前提示。</p></section>
+    <section><h3>交付与更新<span class="ch">第 9.1 章</span></h3><p>一个功能发一个 ZIP，在「添加」里直接导入，首次默认停用；普通 DLL 和缺文件的包需要手动补全资料。同一个 ID 再导入就是更新：旧包整体备份，兼容的设置和启停保留。</p><p>在 developer.updates 指向 GitHub Release，玩家装的本地 ZIP 也能收到新版提醒；附件 label 写 matcha-signer:证书指纹，换签或撤签会在下载前提示。</p></section>
     <section><h3>安全检查与核验<span class="ch">第 9.2–9.3 章</span></h3><p>导入前会筛查 DLL 的导入表、字符串和签名。跨进程注入、凭据线索加联网这类组合直接拦下；联网、启动外部程序、全局钩子会列给玩家确认。想显示「开发签名已核验」，按 9.2 填 developer 声明，生成 release.json 并签名。</p></section>
     <section><h3>本地调试<span class="ch">第 10 章</span></h3><p>配好 x86 工具链后构建自己的目标，导入前用 validate-plugin 检查包。离线宿主不用进游戏就能调一次动作，确认身份、版本和返回结果都对，再进游戏实测。</p></section>
   </div>

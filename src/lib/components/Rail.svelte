@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { appIcon } from '../resources';
   import House from '@lucide/svelte/icons/house';
   import Puzzle from '@lucide/svelte/icons/puzzle';
   import Compass from '@lucide/svelte/icons/compass';
   import Download from '@lucide/svelte/icons/download';
   import Plug from '@lucide/svelte/icons/plug';
   import Server from '@lucide/svelte/icons/server';
-  import Terminal from '@lucide/svelte/icons/square-terminal';
   import Cog from '@lucide/svelte/icons/settings';
   import { app } from '../stores/app.svelte';
   import { downloads } from '../stores/downloads.svelte';
@@ -48,7 +48,7 @@
 
 <nav>
   <button class="logo" title="Matcha · 主页" aria-label="Matcha 主页" data-sfx="tab" onclick={() => (app.route = 'home')}>
-    <img src="/matcha.png" alt="" width="32" height="32" draggable="false" />
+    <img src={appIcon} alt="" width="32" height="32" draggable="false" />
   </button>
   {#each items as it (it.id)}
     {@const on = isOn(it)}
@@ -72,9 +72,6 @@
   <span class="grow"></span>
   <button class:on={app.route === 'settings'} data-sfx="tab" onclick={() => (app.route = 'settings')} title="设置" aria-label="设置">
     <Cog size={18} strokeWidth={1.6} />
-  </button>
-  <button class:on={app.agentOpen} data-sfx={app.agentOpen ? 'close' : 'open'} onclick={() => (app.agentOpen = !app.agentOpen)} title="pi agent（Ctrl+K）" aria-label="pi agent">
-    <Terminal size={18} strokeWidth={1.6} />
   </button>
 </nav>
 

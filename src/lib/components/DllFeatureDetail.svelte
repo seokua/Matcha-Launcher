@@ -10,12 +10,11 @@
   import PluginActions from './PluginActions.svelte';
   import DllScreening from './DllScreening.svelte';
   import DllInfoEditor from './DllInfoEditor.svelte';
-  import Sparkles from '@lucide/svelte/icons/sparkles';
   import Pencil from '@lucide/svelte/icons/pencil';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import { browser } from '../browser/browser.svelte';
   import { app } from '../stores/app.svelte';
-  import { askAgent, changesPrompt, checkPrompt, provenanceSummary, refillPrompt, SOURCE_LABEL, sourceHasUpdate } from '../plugins/intake';
+  import { provenanceSummary, SOURCE_LABEL, sourceHasUpdate } from '../plugins/intake';
   import { desktop, errorText, pickDllPackage } from '../api/bridge';
   let { p, context = '' }: { p: PlatformPlugin; context?: string } = $props();
   /** 右栏比窗口高时，改成贴着底边停住：往下滚到右栏末尾再固定，下面的安全检查等卡片才看得到 */
@@ -31,10 +30,9 @@
   const prov = $derived(provenanceSummary(p));
   const update = $derived(sourceHasUpdate(p));
   const when = (iso?: string) => { if (!iso) return '—'; const d = new Date(iso); return Number.isNaN(+d) ? iso : d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); };
-  function ask(text: string) { app.toast(askAgent(text) === 'sent' ? '已交给茶茶，进度在右侧对话里' : '茶茶还没准备好，指令先放进对话框了'); }
   function open(url: string) { browser.open(url); app.route = 'browser'; }
   const blocked = $derived(app.game.running ? '退出游戏后可更新' : app.busy ? '正在' + app.busy : '');
-  // 更新携带当前模组 ID；需整理的来源转交 Agent 时继续保留这个目标。
+  // 更新携带当前模组 ID，检查完整发行包。
   async function importNewer() {
     const targetId = p.id;
     try { const file = await pickDllPackage(); if (file) await app.importPlugin(file, targetId); }
@@ -59,7 +57,7 @@
 {#snippet identity(banner: boolean)}
   {#if !banner}<div class="eyebrow">{context || 'DLL 功能'}</div><h1>{p.name}</h1>{/if}
   {#if hero.tagline && !banner}<p class="tagline">{hero.tagline}</p>{/if}
-  <p class="byline"><span>{p.author || '开发者未填写'}</span><span class="mono">v{p.version}</span>{#if modes}<span>{modes}</span>{/if}<span class="prov {prov.kind}">{#if prov.hasAgent}<Sparkles size={12}/>{:else if prov.hasUser}<Pencil size={12}/>{/if}{prov.label}</span></p>
+  <p class="byline"><span>{p.author || '开发者未填写'}</span><span class="mono">v{p.version}</span>{#if modes}<span>{modes}</span>{/if}<span class="prov {prov.kind}">{#if prov.hasUser}<Pencil size={12}/>{/if}{prov.label}</span></p>
   <p class="summary">{pluginSummary(p)}</p>
   {#if p.presentation?.tags?.length}<div class="tags">{#each p.presentation.tags as tag (tag)}<span>{tag}</span>{/each}</div>{/if}
 {/snippet}
@@ -85,14 +83,6 @@
 
   <div class="body">
     <div class="main">
-      {#if prov.hasAgent}
-        <div class="assist">
-          <Sparkles size={15}/>
-          <p>{prov.kind === 'agent' ? '这页资料' : '部分资料'}由茶茶根据「{p.provenance?.basis ?? '来源里的说明'}」整理，可能有出入。{#if p.provenance?.updatedAt}<span>整理于 {when(p.provenance.updatedAt)}</span>{/if}</p>
-          <button class="btn sm ghost" onclick={() => editor?.show()}><Pencil size={12}/>编辑</button>
-          <button class="btn sm ghost" onclick={() => ask(refillPrompt(p))}>重新整理</button>
-        </div>
-      {/if}
       {#if showUsage}
         <section class="usage" aria-label="怎么用">
           {#if usage.inGameMenu}<div><span class="k">游戏内设置</span><span class="v"><Keys keys={['Ctrl', 'F7']}/><span class="then">→</span>{p.name}</span></div>{/if}
@@ -138,7 +128,7 @@
           </dl>
           {#if u.url}<button class="src-link" title={u.url} onclick={() => open(u.url!)}>查看发布页<ExternalLink size={12}/></button>{/if}
           {#if app.downloadTask(`plugin:${p.id}`)}<p class="note" role="status">正在下载新版本并做安全检查…</p>
-          {:else}<button class="btn sm" class:primary={!risky} disabled={!!blocked} title={blocked || (risky ? '签名有变化，先让茶茶核对来源和发布者' : '下载到暂存区，核对签名、做危险筛查，再给你确认')} onclick={() => app.updatePluginFromSource(p)}>{risky ? '让茶茶核对' : `更新到 v${u.version}…`}</button>{/if}
+          {:else}<button class="btn sm" class:primary={!risky} disabled={!!blocked} title={blocked || (risky ? '签名有变化，先核对来源和发布者' : '下载到暂存区，核对签名、做危险筛查，再给你确认')} onclick={() => app.updatePluginFromSource(p)}>{risky ? '核对来源' : `更新到 v${u.version}…`}</button>{/if}
         </div>
       {/if}
       {#if p.source}
@@ -150,9 +140,7 @@
             {#if p.source.latest}<div><dt>来源最新</dt><dd class:live={update}>{#if p.source.latest.url}<button class="inline" title={p.source.latest.url} onclick={() => open(p.source!.latest!.url!)}>{p.source.latest.version ?? when(p.source.latest.publishedAt)}<ExternalLink size={11}/></button>{:else}{p.source.latest.version ?? when(p.source.latest.publishedAt)}{/if}</dd></div>{/if}
             {#if p.source.type !== 'local'}<div><dt>上次检查</dt><dd>{p.source.checkedAt ? when(p.source.checkedAt) : '还没检查过'}</dd></div>{/if}
           </dl>{/if}
-          {#if p.source.type !== 'local'}
-            <button class="btn sm" onclick={() => ask(update ? changesPrompt(p) : checkPrompt(p))}><Sparkles size={12}/>{update ? '让茶茶看看改了什么' : '让茶茶检查新版本'}</button>
-          {:else}
+          {#if p.source.type === 'local'}
             <p class="note">本地来源不会自动检查。拿到新版本后，选新的压缩包导入即可，设置和启停状态会保留。</p>
           {/if}
           {#if desktop && p.installed !== false && (update || p.source.type === 'local')}
@@ -225,7 +213,7 @@
   .error { margin: 0; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
   .facts div:last-child { border-bottom: 1px solid var(--line-soft); }
   .prov { display: inline-flex; align-items: center; gap: 5px; }
-  .prov.agent, .prov.mixed, .prov.user { color: var(--fg-2); }
+  .prov.user { color: var(--fg-2); }
   .assist { display: flex; align-items: center; gap: 12px; margin-bottom: 32px; padding: 12px 14px 12px 16px; border: 1px dashed var(--line-strong); border-radius: var(--r); color: var(--fg-3); }
   .assist p { flex: 1; margin: 0; font-size: 13px; line-height: 1.6; color: var(--fg-2); }
   .assist p span { margin-left: 10px; font-size: 12px; color: var(--fg-3); }
@@ -238,7 +226,6 @@
   button.src-link:hover { text-decoration: underline; text-underline-offset: 3px; }
   .src-link.plain { font-size: 13px; color: var(--fg-2); }
   .source .btn { align-self: flex-start; gap: 6px; height: 28px; padding: 0 10px; }
-  .source .btn + .btn { margin-top: -4px; }
   .inline { display: inline-flex; align-items: center; gap: 4px; padding: 0; color: inherit; }
   .inline:hover { text-decoration: underline; text-underline-offset: 3px; }
   .edit-link { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; font-size: 12px; color: var(--fg-3); }

@@ -239,8 +239,8 @@
   const pending = (m: Mod, on: boolean) => !isPkg(m) && (m.enabled === null || m.enabled !== on);
   /** 外部平台（Skeeto）的创意工坊更新包：不进方案、不参与启停，在插件页管理 */
   const isPkg = (m: Mod | undefined) => m?.kind === 'platform-package';
-  const platformName = (m: Mod) => app.platforms.find((p) => p.id === m.platformId)?.name ?? '外部平台';
-  function openPlatform(m: Mod) { app.platformOpen = m.platformId ?? null; app.route = 'plugins'; }
+  const platformName = (_m: Mod) => 'DLL 模组';
+  function openPlatform(_m: Mod) { app.route = 'plugins'; }
   const gameState = (m: Mod) => (m.enabled === null ? '未登记' : m.enabled ? '游戏已启用' : '游戏已停用');
   const workshopUrl = (m: Mod) => workshopLink(m.workshopId ?? '');
   async function copyText(text: string, ok: string) {
@@ -342,7 +342,7 @@
   }
   function shortcutsBlocked(e: Event) {
     return e.defaultPrevented || welcome.open || quickTest || conflictFilesOpen || menu || workshop || collectionDialog || nameEditor || app.confirmation || edit ||
-      (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], dialog, [role="dialog"], .agent-slot'));
+      (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], dialog, [role="dialog"]'));
   }
   /** 在 Mod 页按 Ctrl+V：剪贴板里是工坊链接就直接打开下载对话框 */
   function onPaste(e: ClipboardEvent) {

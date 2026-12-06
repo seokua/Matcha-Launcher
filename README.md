@@ -1,47 +1,48 @@
-<p align="center">
-  <img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器">
-</p>
+<p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-<p align="center"><strong>给战役和对抗各留一套 Mod。今晚玩哪种，就选哪套开局。</strong></p>
-<p align="center">
-  <a href="https://github.com/RagDollOvO/Matcha-Launcher/releases/latest"><strong>↓ 下载 Windows x64 正式包</strong></a>
-  &nbsp; · &nbsp; <a href="docs/platform/MATCHA_DESKTOP_UPDATE.md">1.0.3 更新说明</a>
-  &nbsp; · &nbsp; <a href="docs/platform/MATCHA_DESKTOP.md">使用手册</a>
-</p>
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.2**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
-## 一份 Mod 库，多种玩法
+## 使用
 
-Matcha 把本地 VPK、创意工坊和 GameMaps 下载的内容放到同一个界面。比如你想在战役里用一套音效，又想给周末联机留一套地图：文件各存一份，把需要的项目勾进对应方案。下次开局前，只要在主页选好方案。
+- 本地 VPK 和素材文件夹、独立 Mod 库、方案、收藏合集、冲突检查、打包与解包、音频预览和回收站。
+- 工坊与 GameMaps 检索、共享限速和持久下载队列；工坊支持主／备用线路、CDN IP 优选与独立 DNS。WebView2 浏览器下载的 ZIP 可选取 VPK 导入。
+- B站搜索、详情、置顶评论及作者来源；Steam 本机账号与好友、服务器收藏和 A2S 查询。
+- 游戏启动、停止、启动参数与 CFG、快速实测；L4N 整包、子插件和 Matcha SDK 包的检查、导入、更新、回滚与卸载。
+- DLL 危险筛查、来源与补充资料；缓存清理和存储搬家。
 
-![Mod 页面示例：左侧是三套方案，右侧按地图、感染者、界面、生还者、武器和音效展示 Mod。](docs/showcase/mod-library.png)
+[使用手册](docs/platform/MATCHA_DESKTOP.md) · [Mod](docs/platform/MODS.md) · [服务器](docs/platform/SERVERS.md)
 
-*图中为演示库：「写实战役」启用了 18 个 VPK 中的 15 个。* [查看启动器主页预览](docs/showcase/home.png)
+![Mod 页面](docs/showcase/mod-library.png)
 
-- **导入与找回。** 把 VPK 或素材文件夹拖进 Mod 页。遇到同名包，Matcha 会列出目标，确认后先备份再替换。误删的 Mod 可凭封面在回收站找回，原分类和方案选择也会恢复。
-- **发现与下载。** 搜工坊、逛 GameMaps，选好地图或 Mod 就能加入下载队列。浏览器下载的 ZIP 可以展开选取里面的 VPK。[Mod 使用说明](docs/platform/MODS.md)
-- **找朋友开一局。** 登录 Steam，点右上角好友图标查看谁在玩；展开可加入的服务器，看看地图、人数和延迟。常去的服务器可以收藏到主页。[服务器与好友](docs/platform/SERVERS.md)
-- **让茶茶帮忙整理。** 例如问「这两个 Mod 改了哪些相同的资源？」。在设置里配置自己的模型服务后即可使用；通用文件与终端操作会先展示路径或命令，读取结果会随对话发送给所选服务商。[茶茶接入说明](docs/platform/PI_CLI.md)
+## 开发
 
-## 第一次开局
+源码目录分工：`src/` 为界面，`src-tauri/` 为 Rust 原生层，`native/` 为游戏内 SDK 与 C++ 辅助程序。应用资源集中在 [assets](assets/README.md)，构建入口在 `scripts/`；复用工具、原生构建与 SDK 发布脚本分别放在 `scripts/lib/`、`scripts/native/`、`scripts/release/`。桌面与原生夹具在 `tests/desktop/`、`tests/native/`，手册和展示图片放在 `docs/`。
 
-1. 下载上面的 **Windows x64 正式包**，完整解压到一个文件夹，再双击 **Matcha.exe**。运行环境为 Windows x64 和 Microsoft Edge WebView2。
-2. 确认 Matcha 识别到的《求生之路 2》安装目录。游戏退出时，把第一个 VPK 拖进 **Mod** 页，确认后它会在当前启动方案里点亮。
-3. 回到 **主页**，选好方案和启动方式，再点 **启动游戏**。要应用这套 VPK 方案，选 **L4N 平台**；要按 Steam 原版目录启动，选 **纯净对抗**。
-
-**从旧版升级：** 右键系统托盘里的 Matcha，选「退出」，再打开新解压的版本。本机设置和方案会沿用。平时点窗口的 × 会将 Matcha 收到托盘。
-
-## 从源码开始
-
-界面使用 [Svelte 5 与 TypeScript](src/)，Windows 桌面壳使用 [Tauri 2 与 Rust](src-tauri/)。VPK 扫描、方案保存、下载和服务器查询都在[本机 Node.js 服务](backend/)里。
-
-在 Windows 上准备 Node.js 24.x 和 npm，于仓库根目录运行：
+需要 Windows x64、WebView2、Bun 1.3+、Rust stable 和 Visual Studio C++ 构建工具。所有 Rust 代码位于现有 `src-tauri` crate，构建产物和 Cargo.lock 也在该目录内；不创建仓库外的 crates。
 
 ```powershell
-npm ci
-npm ci --prefix backend
-npm run dev
+bun install --frozen-lockfile
+bun run desktop
 ```
 
-以上命令启动浏览器开发界面。准备桌面发布文件夹时，见[便携包预检与构建](docs/platform/PACKAGING.md)；要修改服务器、Mod 或启动流程，从[代码维护入口](docs/frontend-architecture.md#按功能找代码)开始。
+`bun run dev` 仅预览界面；真实文件、下载、服务器和浏览器操作通过桌面版的 Rust IPC 执行。正式版与开发版使用独立应用标识和数据目录，没有旧应用数据兼容或迁移层。
 
-[反馈问题](https://github.com/RagDollOvO/Matcha-Launcher/issues) · [第三方许可](docs/licenses/) · [提示音来源](public/sfx/SOURCES.md) · [DSH Browser 来源](src/lib/browser/dsh/SOURCE.md)
+```powershell
+bun run check
+bun run build
+bun run rust:check
+bun run rust:test
+bun run desktop:smoke
+```
+
+Rust 检查包含格式、全目标 Clippy 和测试。桌面冒烟测试使用隔离的游戏夹具与数据目录，不启动真实游戏。性能与资源验证使用 `bun run desktop:smoke -- --performance`。
+
+联网工坊验证使用 `bun run desktop:smoke -- --workshop-network`，检查两条数据线路、图片、CDN 优选及设置界面；不会下载或安装真实 Mod。加速方案参考 [LytVPK](https://github.com/LaoYutang/lytvpk)，在现有 Rust crate 内实现。
+
+正式包为 `Matcha_<版本>_x64-setup.exe`，只提供桌面程序。应用标识为 `com.seokua.matcha`。
+
+GitHub Actions 在推送版本标签或手动触发后构建 EXE 安装包；`v<版本>` 标签同时发布到 [Releases](https://github.com/seokua/Matcha-Launcher/releases)，见 [Build](.github/workflows/build.yml)。普通提交不重复构建。
+
+原生分发构建需要 CMake、Ninja、x86 LLVM-MinGW 和 L4N SDK 头文件；它们放在本仓库的 `.tools` / `vendor` 中，构建产物不提交。见 [打包](docs/platform/PACKAGING.md)、[代码入口](docs/frontend-architecture.md) 和 [DLL 开发](docs/platform/DEVELOPER_GUIDE.md)。
+
+[反馈](https://github.com/seokua/Matcha-Launcher/issues) · [第三方许可](docs/licenses/) · [Steamworks 来源](assets/runtime/steam/SOURCE.md) · [提示音来源](assets/web/sfx/SOURCES.md) · [DSH Browser 来源](src/lib/browser/dsh/SOURCE.md)

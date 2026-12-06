@@ -14,7 +14,6 @@ dist
 *.log
 *.dmp
 *.mdmp
-/backend/servers/matcha-steam-friends.exe
 
 # Local credentials and signing material
 .env
@@ -28,9 +27,11 @@ auth.json
 
 # Third-party application payloads; keep manifests, notices and fetch scripts.
 /vendor/l4n/
-/vendor/steampp/
 /vendor/dxvk/**/*.dll
 /vendor/dxvk/**/*.gz
 
 # Keep third-party game cue recordings out of source snapshots.
 /native/plugins/skeeto.script-cues/assets/sound/
+
+/target/
+/build/

@@ -7,7 +7,7 @@ import type { ConfirmExtra, ToastAction } from '../feedback';
 import { mib } from '../format-size';
 import { serverApi } from '../api/servers';
 import { ServerStore } from './servers.svelte';
-import type { IntakeResult, L4nPluginPlan, LaunchConfiguration, LaunchMode, PlatformChangePlan } from '../types';
+import type { IntakeResult, L4nPluginPlan, LaunchConfiguration, LaunchMode } from '../types';
 import { desktop, errorText, onBridgeEvent, pickDll, restoreWindow, windowAction } from '../api/bridge';
 import { readFileClipboard, writeFileClipboard } from '../api/vpk-shell';
 import { prefs } from './prefs.svelte';
@@ -15,10 +15,9 @@ import { sfx } from '../sound/sfx.svelte';
 import { systemNotify } from './system-notify';
 import { gameSettings } from './game-settings.svelte';
 import { modeLabel } from '../launch-modes';
-import { isMissingCommand } from '../api/launcher';
 import { libraryUpdate, markOfferNotified, needsDownload, offerDismissed, offerNotified, sizeLabel } from '../plugins/native-offer';
 import { screeningConfirm } from '../plugins/safety';
-import type { Category, CfgEntry, Conflict, ConflictReviewSummary, ExternalPlatform, Mod, ModTask, PlatformOperation, PlatformPlan, PlatformPlugin, PlatformRelease, PluginAction, Profile, Route, Server } from '../types';
+import type { Category, Conflict, ConflictReviewSummary, Mod, ModTask, PlatformPlugin, PluginAction, Profile, Route, Server } from '../types';
 
 /** Mod 页最外层（不属于任何分类） */
 export const ROOT = 'all';
@@ -45,6 +44,7 @@ class AppState {
   busy = $state('');
   refreshing = $state(false);
   private pendingRefresh: Promise<void> | null = null;
+  private pendingGameRefresh: Promise<void> | null = null;
   private refreshFailed = false;
   checkedAt = $state('');
   issues = $state<Snapshot['issues']>([]);
@@ -77,7 +77,6 @@ class AppState {
   /** 替换提示「去查看」：Mod 页打开时滚到这个 Mod、选中并高亮一下（不开详情，免得详情盖住卡片） */
   locateMod = $state<string | null>(null);
   showMod(id: string) { this.locateMod = id; this.route = 'mods'; }
-  agentOpen = $state(false);
   friendsOpen = $state(false);
 
   game = $state<Snapshot['game']>(null!);
@@ -98,11 +97,7 @@ class AppState {
   /** L4N 子插件（只读展示用） */
   l4nPlugins = $state<Snapshot['l4nPlugins']>();
   /** 外部平台包（Skeeto 等） */
-  platforms = $state<ExternalPlatform[]>([]);
-  externalPacks = $state<import('../types').ExternalPackRecord[]>([]);
   /** 插件页正在查看的外部平台；null = 插件列表 */
-  platformOpen = $state<string | null>(null);
-  cfg = $state<CfgEntry[]>([]);
   cfgDirty = $state(false);
 
   launchState = $state<LaunchState>('idle');
@@ -148,22 +143,25 @@ class AppState {
   }
   private accept(s: Snapshot) {
     Object.assign(this, {
-      game: s.game, mods: s.mods, modState: s.modState ?? { writable: false, addonListPath: '' }, categories: s.categories,
+      mods: s.mods, modState: s.modState ?? { writable: false, addonListPath: '' }, categories: s.categories,
       launchConfig: s.launch ?? this.launchConfig,
-      conflicts: s.conflicts, conflictReviews: s.conflictReviews ?? {}, runtime: s.runtime, dxvk: s.dxvk, plugins: s.plugins, cfg: s.cfg,
+      conflicts: s.conflicts, conflictReviews: s.conflictReviews ?? {}, runtime: s.runtime, dxvk: s.dxvk, plugins: s.plugins,
       issues: s.issues, installations: s.installations, capabilities: s.capabilities, checkedAt: s.checkedAt,
-      platforms: s.platforms ?? [],
-      externalPacks: s.externalPacks ?? [],
       availablePlugins: s.availablePlugins ?? [],
       nativeLibraries: s.nativeLibraries,
       l4nPlugins: s.l4nPlugins,
     });
+    this.acceptGame(s.game);
     this.modProfiles.acceptSnapshot(s.profiles, s.activeProfileId);
     this.modFavorites.acceptSnapshot(s);
     this.offerNativeOnce();
     this.acceptTasks(s.tasks);
     this.serverStore.acceptSnapshot(s.servers, s.serverLayout);
-    if (s.game.running) {
+    this.ready = true;
+  }
+  private acceptGame(game: Snapshot['game']) {
+    this.game = game;
+    if (game.running) {
       // 从 Matcha 发起的启动，检测到游戏进程：按设置把启动器收起来
       if ((this.launchState === 'requested' || this.launchState === 'launching') && desktop && prefs.afterLaunch === 'minimize') {
         this.minimizedForGame = true;
@@ -178,7 +176,17 @@ class AppState {
         this.launchState = 'idle'; this.launchedAt = null;
       }
     }
-    this.ready = true;
+  }
+  refreshGame(): Promise<void> {
+    if (!this.ready || !this.game?.installed) return Promise.resolve();
+    if (this.pendingGameRefresh) return this.pendingGameRefresh;
+    this.pendingGameRefresh = (async () => {
+      try {
+        const status = await api.gameStatus();
+        if (status.root === this.game?.root) this.acceptGame({ ...this.game, running: status.running, pid: status.pid ?? undefined, startedAt: status.startedAt ?? undefined });
+      } finally { this.pendingGameRefresh = null; }
+    })();
+    return this.pendingGameRefresh;
   }
   refresh(): Promise<void> {
     if (this.pendingRefresh) return this.pendingRefresh;
@@ -260,7 +268,7 @@ class AppState {
         await this.confirm('这个包被拦下了', `${m.name} · v${m.version}\n\n危险筛查命中了禁止项，Matcha 不会装它。原文件和游戏目录都没动。`, '知道了', { facts: [safety.fact], lists: safety.list ? [safety.list] : [] });
         return false;
       }
-      const ok = await this.confirm(updating ? '更新 DLL 模组' : '导入 DLL 模组', `${m.name} · v${m.version}\nID：${m.id}`, updating ? '更新' : '导入', {
+      const ok = await this.confirm(updating ? '更新 DLL 模组' : '导入 DLL 模组', `${m.name}${m.version ? ' · v'+m.version : ''}\nID：${m.id}`, updating ? '更新' : '导入', {
         facts: [
           { label: '宿主', value: plan.host === 'l4n' ? 'L4N 子插件' : 'Matcha 加载器' },
           { label: '目标', value: `${plan.gameRoot}\\bin\\${plan.host === 'l4n' ? 'neko' : 'l4p'}\\plugins` },
@@ -283,28 +291,19 @@ class AppState {
       return true;
     });
   }
-  /** 导入失败但可以交给 Agent 的包：列出问题，问要不要交给 Agent */
-  private async offerAgent(e: unknown, updatePluginId?: string): Promise<boolean> {
+  /** 显示包检查未通过的问题 */
+  private async showPackageIssues(e: unknown): Promise<boolean> {
     const { code, details } = e as { code?: string; details?: IntakeResult };
-    if (code !== 'plugin_needs_agent' && code !== 'plugin_package_rejected' || !details?.issues) return false;
-    const agentOk = code === 'plugin_needs_agent' && details.agent?.available;
-    const go = await this.confirm(agentOk ? '这个包需要茶茶整理' : '这个包没法导入', agentOk
-      ? '茶茶会按实际宿主和文件布局在暂存区整理，再给你确认。作者的文件保持原样。'
-      : '原文件和游戏目录都没动。请核对作者的完整发行包，或者重新下载后再试。',
-      agentOk ? '交给茶茶整理' : '知道了',
+    if (code !== 'plugin_package_incomplete' && code !== 'plugin_package_rejected' || !details?.issues) return false;
+    await this.confirm('这个包无法直接导入', '请核对作者的完整发行包，或使用手动资料编辑。', '知道了',
       { lists: [{ title: '检查结果', rows: details.issues.map(i => ({ k: i.file ?? '—', v: i.message })) }] });
-    if (go && agentOk) {
-      const { askAgent } = await import('../plugins/intake');
-      const target = updatePluginId ? `\n这是已有模组 ${updatePluginId} 的更新包。先用 dll_inventory 查询该 ID，核对来源和宿主；普通整体 DLL 用 dll_package_prepare 的 updatePluginId 绑定此目标，SDK 包保留作者的同 ID 声明。` : '';
-      this.toast(askAgent(details.agent.prompt + target) === 'sent' ? '已交给茶茶，进度在右侧对话里' : '茶茶还没准备好，指令先放进对话框了');
-    }
     return true;
   }
   async importPlugin(directory: string, updatePluginId?: string): Promise<boolean> {
     return !!await this.perform('导入 DLL 模组', async () => {
       let prepared;
       try { prepared = await api.validatePlugin(directory); }
-      catch (e) { if (await this.offerAgent(e, updatePluginId)) return false; throw e; }
+      catch (e) { if (await this.showPackageIssues(e)) return false; throw e; }
       const { manifest } = prepared;
       if (updatePluginId && (manifest.id !== updatePluginId || !this.plugins.some(p => p.id === updatePluginId && p.installed !== false)))
         throw new Error('所选包与当前更新目标的 ID 有差异，或目标已移除，请核对同一模组的发行包。');
@@ -388,11 +387,10 @@ class AppState {
   isFavorite(id: string) { return this.modFavorites.isFavorite(id); }
   favoriteIds() { return this.modFavorites.favoriteIds(); }
   favoriteMod(id: string) { return this.modFavorites.favoriteMod(id); }
-  repairFavorite(id: string, selected?: string) { return this.modFavorites.repairFavorite(id, selected); }
   importFavoriteSources(ids: string[]) { return this.modFavorites.importFavoriteSources(ids); }
   applyFavorites(ids: string[], profiles: string[]) { return this.modFavorites.applyFavorites(ids, profiles); }
-  bookmarkFiles(paths: string[], collectionId?: string, repairId?: string) {
-    return this.modFavorites.bookmarkFiles(paths, collectionId, repairId);
+  bookmarkFiles(paths: string[], collectionId?: string) {
+    return this.modFavorites.bookmarkFiles(paths, collectionId);
   }
   editFavoriteCollection(edit: Parameters<typeof api.editFavoriteCollection>[0]) { return this.modFavorites.editFavoriteCollection(edit); }
   moveFavoriteCollection(id: string, targetId: string, after: boolean) { return this.modFavorites.moveFavoriteCollection(id, targetId, after); }
@@ -612,123 +610,6 @@ class AppState {
     });
   }
 
-  // ---------- 外部平台（Skeeto）管理：先预览，确认后带 planId 执行 ----------
-  /** GitHub 最新发布，按平台缓存 10 分钟 */
-  platformReleases = $state<Record<string, { release?: PlatformRelease; error?: string; at: number }>>({});
-  async platformCheckUpdate(id: string, force = false): Promise<PlatformRelease | undefined> {
-    const cached = this.platformReleases[id];
-    if (!force && cached && Date.now() - cached.at < 600_000) return cached.release;
-    try {
-      const release = await api.platformCheckUpdate(id);
-      this.platformReleases[id] = { release, at: Date.now() };
-      return release;
-    } catch (e) {
-      this.platformReleases[id] = { error: errorText(e), at: Date.now() };
-      return undefined;
-    }
-  }
-  /** 计划 → 确认框内容 */
-  private planExtra(plan: PlatformPlan): ConfirmExtra {
-    if (plan.operation === 'recover') return {
-      facts: [{ label: '目标', value: plan.gameRoot }],
-      lists: [{ title: '恢复文件', rows: plan.recovery.files.map((f) => ({ k: f.path, v: f.before === f.after ? '保持现状' : f.after === null ? '移除' : '还原' })) }],
-    };
-    const action = { create: '新增', replace: '替换', remove: '移除', backup: '备份' } as const;
-    const occupant = { absent: '入口空闲', skeeto: '接管已有的 Skeeto 入口', 'foreign-unknown': '入口被未知代理占用' } as const;
-    const changed = plan.modules.filter((m) => m.changed);
-    return {
-      facts: [
-        { label: '目标', value: plan.gameRoot },
-        ...(plan.version ? [{ label: '版本', value: plan.version }] : []),
-        ...(plan.sizeBytes ? [{ label: '写入', value: mib(plan.sizeBytes) }] : []),
-        ...(plan.loader ? [{ label: '入口', value: `${occupant[plan.loader.occupant]}${plan.loader.replaced ? '，原文件先备份' : ''}` }] : []),
-        ...(plan.operation === 'install' ? [{ label: '核验', value: '未核验：没有签名和审核' }] : []),
-        ...(plan.operation === 'install' && plan.enabled === false ? [{ label: '安装后', value: '保持停用' }] : []),
-      ],
-      lists: [
-        ...(plan.files.length ? [{ title: '游戏目录里的变化', rows: plan.files.map((f) => ({ k: f.path, v: `${action[f.action]}${f.sizeBytes ? ` · ${mib(f.sizeBytes)}` : ''}` })) }] : []),
-        ...(changed.length ? [{ title: '模块调整', rows: changed.map((m) => ({ k: m.name, v: platformReason(m.reason) })) }] : []),
-      ],
-      warn: plan.warnings.length ? { title: '注意', text: plan.warnings.join(' ') } : undefined,
-    };
-  }
-  private async runPlatformPlan(plan: PlatformPlan, done: string, enabled?: boolean) {
-    const { taskId } = await api.platformExecute(plan.operation as PlatformOperation, plan.id, plan.planId, enabled);
-    const t = await this.waitTask(taskId);
-    if (t.state !== 'done') throw new Error(t.error?.message ?? '操作没有完成');
-    await this.refresh();
-    this.toast(done);
-  }
-  /** 安装或更新；没下载过的版本先确认下载 */
-  async platformInstall(id: string) {
-    const p = this.platforms.find((x) => x.id === id);
-    if (!p) return;
-    if (this.game.running) return this.toast('游戏运行中，退出后再安装');
-    await this.perform(`准备安装 ${p.name}`, async () => {
-      const release = await this.platformCheckUpdate(id, true);
-      if (!release) throw new Error(this.platformReleases[id]?.error ?? '没有拿到发布信息');
-      const v = release.version;
-      let plan: PlatformChangePlan;
-      try { plan = await api.platformPreviewInstall(id, v); }
-      catch (e) {
-        if ((e as { code?: string }).code !== 'platform_download_required') throw e;
-        if (!await this.confirm(`下载 ${p.name} ${v}`, '', '下载', { facts: [
-          { label: '来源', value: `${p.source.repo.replace(/^https?:\/\//, '')} 的 Release` },
-          { label: '文件', value: `${release.asset.name} · ${mib(release.asset.size)}` },
-          { label: '核验', value: '未核验：没有签名和审核' },
-        ] })) return;
-        const t = await this.waitTask((await api.platformDownload(id, v)).taskId);
-        if (t.state !== 'done') throw new Error(t.error?.message ?? '下载没有完成');
-        plan = await api.platformPreviewInstall(id, v);
-      }
-      if (plan.requiresManualMigrate) {
-        await this.confirm(`${p.name} ${v} 需要手动迁移`, `这个版本要求用 ${p.name} 自己的安装器迁移，Matcha 不会替它执行。`, '知道了', this.planExtra(plan));
-        return;
-      }
-      const verb = p.managed ? '更新' : '安装';
-      if (!await this.confirm(`${verb} ${p.name} ${v}`, '', verb, this.planExtra(plan))) return;
-      await this.runPlatformPlan(plan, `${p.name} ${v} 已${verb}`);
-    });
-  }
-  /** 启停、卸载、关闭自更新、恢复中断 */
-  async platformOperation(id: string, operation: Exclude<PlatformOperation, 'install'>, enabled?: boolean) {
-    const p = this.platforms.find((x) => x.id === id);
-    if (!p) return;
-    if (this.game.running) return this.toast('游戏运行中，退出后再操作');
-    const text = {
-      'set-enabled': enabled ? ['启用', '已启用'] : ['停用', '已停用'],
-      uninstall: ['卸载', '已卸载'],
-      'set-self-update': ['关闭工坊自更新', '已关闭工坊自更新'],
-      recover: ['恢复中断的操作', '已恢复'],
-    }[operation];
-    await this.perform(`准备${text[0]} ${p.name}`, async () => {
-      const plan = await api.platformPreviewOperation(id, operation, enabled);
-      if (!await this.confirm(`${text[0]} ${p.name}`, '', text[0], this.planExtra(plan))) return;
-      await this.runPlatformPlan(plan, `${p.name} ${text[1]}`, enabled);
-    });
-  }
-  /** 启动前的平台规则预览；没有受管平台时为 null */
-  private async launchPreview(mode: LaunchMode, profileId: string, serverId?: string) {
-    if (mode === 'clean') return null;
-    if (!this.platforms.some((p) => p.managed || p.pendingOperation)) return null;
-    const preview = await api.platformPreviewLaunch(mode, profileId, serverId);
-    return preview.required ? preview : null;
-  }
-  private launchExtra(plan: PlatformChangePlan): ConfirmExtra {
-    const name = this.platforms.find((p) => p.id === plan.id)?.name ?? '外部平台';
-    const changed = plan.modules.filter((m) => m.changed);
-    return {
-      lists: [{ title: `${name} 本次启动的模块调整`, rows: changed.length ? changed.map((m) => ({ k: m.name, v: platformReason(m.reason) })) : [{ k: '无调整', v: '按已保存的设置启动' }] }],
-      warn: plan.warnings.length ? { title: '注意', text: plan.warnings.join(' ') } : undefined,
-    };
-  }
-  /** 带平台规则的启动是一个任务：等它提交完启动请求 */
-  private async afterLaunch(r: { status: 'requested'; pid?: number } | { taskId: string }) {
-    if (!('taskId' in r)) return;
-    const t = await this.waitTask(r.taskId, 3 * 60_000);
-    if (t.state !== 'done') throw new Error(t.error?.message ?? '启动没有完成');
-  }
-
   async cancelTask(taskId: string) {
     try { this.onTask(await api.taskCancel(taskId)); } catch (e) { this.toast(errorText(e)); }
   }
@@ -785,9 +666,9 @@ class AppState {
       const note=operation==='rollback'?'保留当前启停和兼容的配置，当前整包留作备份。':'将整个模组目录移出加载列表并保留备份，方案草稿和独立数据保留。';
       if(!await this.confirm(action+' '+p.name,note,action,{
         facts:[{label:'游戏目录',value:p.gameRoot},{label:'版本',value:p.targetVersion?p.version+' → '+p.targetVersion:p.version}],
-        lists:[{title:'当前包内文件',rows:p.files.map(k=>({k,v:''}))}]}))return;
+        lists:[{title:'当前包内文件',rows:p.files.map(f=>({k:f.path,v:''}))}]}))return;
       const r=await api.applyPluginMaintenance(p.planId);
-      this.toast('已'+action+'，原包保存在 '+r.previousDirectory+(r.metadataWarning?'；来源资料需重新核对':''));
+      this.toast('已'+action+'，备份保存在 '+r.backupDirectory+(r.metadataWarning?'；来源资料需重新核对':''));
     });
   }
   async togglePlugin(id: string, _profile = this.editingProfile) {
@@ -828,7 +709,7 @@ class AppState {
     });
   }
 
-  // ---------- L4N / DXVK 按需下载、DLL 更新、危险筛查（docs/dll-safety-updates-handoff.md） ----------
+  // ---------- L4N / DXVK 按需下载、DLL 更新、危险筛查（docs/platform/RELEASE_VERIFICATION.md） ----------
   /** 第一次检测到本机缺 L4N / DXVK：提醒一次有这两个可选组件，去 DLL 页看好处再决定。每个组件这台电脑上只提一次 */
   private offerNativeOnce() {
     const env = this.nativeLibraries;
@@ -842,7 +723,7 @@ class AppState {
   /** 下载完要接着启用的组件 */
   private enableAfterDownload = new Map<string,string>();
   /** 正在下载的组件或模组新版本：key 为 native:<id> / plugin:<id> */
-  downloadTask(key: string) { return this.tasks.find(t => t.kind === 'platform-download' && t.sourceId === key && !ended(t)); }
+  downloadTask(key: string) { return this.tasks.find(t => ['platform-download', 'plugin-update'].includes(t.kind) && t.sourceId === key && !ended(t)); }
 
   /** 按需下载 L4N / DXVK：先说清从哪下、多大、怎么校验，下载完接着给玩家看要改的游戏文件 */
   async downloadNativeLibrary(id: 'l4n', thenEnable = true) {
@@ -898,42 +779,32 @@ class AppState {
   /** 立刻查一遍来源（平时后台每天查一次） */
   async checkDllUpdates() {
     await this.perform('检查 DLL 更新', async () => {
-      try {
-        const r = await api.dllUpdatesCheck();
+      const r = await api.dllUpdatesCheck();
         this.dllUpdatesCheckedAt = r.checkedAt;
         this.toast(r.updates ? `有 ${r.updates} 个模组可以更新` : '都是最新的');
-      } catch (e) {
-        if (!isMissingCommand(e)) throw e;
-        this.toast('这个版本还不能自动查更新，可以在模组详情里让茶茶检查');
-      }
     });
   }
   /** 更新一个模组：后台下新版到暂存区、核对签名、做危险筛查，再走同一个导入确认。
-   *  签名换了或没签名，不一键更新，交给茶茶先讲清楚变化。 */
+   *  签名变化时先核对发布来源。 */
   async updatePluginFromSource(p: PlatformPlugin) {
     const u = p.update;
     if (!u) return;
     if (u.signer === 'changed' || (u.signer === 'unsigned' && p.verification?.state === 'verified-development')) {
-      const go = await this.confirm('新版本的签名变了', `${p.name} · v${p.version} → v${u.version}\n\n${u.signer === 'changed' ? '新版不是同一个开发者证书签的' : '已装的版本有签名，新版没有'}。可能是作者换了证书，也可能不是作者发的。先让茶茶核对来源和发布者，再决定要不要装。`, '交给茶茶核对');
-      if (go) {
-        const { askAgent, changesPrompt } = await import('../plugins/intake');
-        this.toast(askAgent(changesPrompt(p)) === 'sent' ? '已交给茶茶，进度在右侧对话里' : '茶茶还没准备好，指令先放进对话框了');
-      }
+      await this.confirm('新版本的签名变了', p.name + ' · v' + p.version + ' → v' + u.version + '\n请打开来源发布页核对发布者，再手动导入。', '知道了');
       return;
     }
     const intake = await this.perform(`下载 ${p.name} v${u.version}`, async () => {
       try { return await api.pluginUpdateFetch(p.id); }
-      catch (e) { if (await this.offerAgent(e, p.id)) return undefined; throw e; }
+      catch (e) { if (await this.showPackageIssues(e)) return undefined; throw e; }
     });
     if (!intake) return;
     if (intake.outcome === 'sdk-ready') { await this.importIntake(intake); return; }
-    await this.offerAgent({ code: intake.outcome === 'rejected' ? 'plugin_package_rejected' : 'plugin_needs_agent', details: intake }, p.id);
+    await this.showPackageIssues({ code: intake.outcome === 'rejected' ? 'plugin_package_rejected' : 'plugin_package_incomplete', details: intake });
   }
   /** 重新做一次危险筛查 */
   async screenPlugin(id: string) {
     await this.perform('危险筛查', async () => {
-      try { await api.dllScreen({ pluginId: id }); this.toast('检查完了'); }
-      catch (e) { if (!isMissingCommand(e)) throw e; this.toast('这个版本还没有危险筛查，等后端更新'); }
+      await api.dllScreen({ pluginId: id }); this.toast('检查完了');
     });
   }
 
@@ -1022,7 +893,7 @@ class AppState {
   addServers(addresses: string[], opts?: Parameters<ServerStore['addServers']>[1]) { return this.serverStore.addServers(addresses, opts); }
   removeServers(ids: string[]) { return this.serverStore.removeServers(ids); }
   removeServer(id: string) { return this.serverStore.removeServer(id); }
-  renameServer(id: string, label: string, inPlaceOnly?: boolean) { return this.serverStore.renameServer(id, label, inPlaceOnly); }
+  renameServer(id: string, label: string) { return this.serverStore.renameServer(id, label); }
   serverGroup(id: string) { return this.serverStore.serverGroup(id); }
   serverSection(id: string) { return this.serverStore.serverSection(id); }
   freshServerGroupName(base?: string) { return this.serverStore.freshServerGroupName(base); }
@@ -1065,16 +936,12 @@ class AppState {
     catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const config = $state.snapshot(this.launchConfig);
     config.launchOptions = gameSettings.effective?.[config.mode] ?? config.launchOptions;
-    // 有受管外部平台（Skeeto）时，先看这台服务器会让哪些模块关闭
-    let plan: PlatformChangePlan | null = null;
-    try { plan = await this.launchPreview(config.mode, profile.id, id); }
-    catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const setup = clean ? `游戏目录：${this.game.root}` : `先刷新服务器状态，再应用「${profile.name}」的 VPK 及已选模块。`;
-    if (!await this.confirm('启动并连接服务器', `${server.name}${server.vac ? ' · VAC' : ''}\n${server.connectAddr ?? server.addr}\n\n${modeLabel(config.mode)}：${config.launchOptions.join(' ')}\n${setup}\n\n${this.launchNotice(config)}`, undefined, plan ? this.launchExtra(plan) : undefined)) return;
+    if (!await this.confirm('启动并连接服务器', `${server.name}${server.vac ? ' · VAC' : ''}\n${server.connectAddr ?? server.addr}\n\n${modeLabel(config.mode)}：${config.launchOptions.join(' ')}\n${setup}\n\n${this.launchNotice(config)}`)) return;
     await this.perform('提交服务器连接请求', async () => {
       this.launchState = 'launching'; sfx.play('launch');
       try {
-        await this.afterLaunch(await serverApi.connect(id, profile.id, config.mode, plan?.planId));
+        await serverApi.connect(id, profile.id, config.mode);
         this.requestedMode = config.mode;
         this.requestedAt = Date.now(); this.launchState = 'requested';
         this.toast('已提交启动与连接请求，等待游戏响应');
@@ -1082,16 +949,6 @@ class AppState {
     });
   }
 
-  // ---------- 配置 ----------
-  setCfg(key: string, value: string) {
-    const e = this.cfg.find((x) => x.key === key);
-    if (e && e.value !== value) { e.value = value; this.cfgDirty = true; }
-  }
-  async saveCfg() {
-    await api.writeCfg($state.snapshot(this.cfg));
-    this.cfgDirty = false;
-    this.toast('已写入 cfg/autoexec.cfg');
-  }
   setLaunchOptions(value: string, profile?: Profile) {
     return this.modProfiles.setLaunchOptions(value, profile);
   }
@@ -1125,16 +982,13 @@ class AppState {
     catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const config = $state.snapshot(this.launchConfig);
     config.launchOptions = gameSettings.effective?.[config.mode] ?? config.launchOptions;
-    let plan: PlatformChangePlan | null = null;
-    try { plan = await this.launchPreview(config.mode, profile.id); }
-    catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const setup = clean ? '' : `先应用「${profile.name}」的 ${profile.modIds.length} 个 VPK 启用项。\n`;
     const overlap = clean ? '' : await conflictReviewNotice({ gameRoot: this.game.root, profileId: profile.id }, this.activeConflicts(profile).length > 0);
-    if (!await this.confirm(`${modeLabel(config.mode)} · 启动 L4D2`, `${this.game.root}\n\n${setup}参数：${config.launchOptions.join(' ')}\n\n${this.launchNotice(config)}${overlap}`, undefined, plan ? this.launchExtra(plan) : undefined)) return;
+    if (!await this.confirm(`${modeLabel(config.mode)} · 启动 L4D2`, `${this.game.root}\n\n${setup}参数：${config.launchOptions.join(' ')}\n\n${this.launchNotice(config)}${overlap}`)) return;
     await this.perform('提交启动请求', async () => {
       this.launchState = 'launching'; sfx.play('launch');
       try {
-        await this.afterLaunch(await api.launch(profile.id, config.mode, plan?.planId)); this.requestedMode = config.mode; this.requestedAt = Date.now(); this.launchState = 'requested';
+        await api.launch(profile.id, config.mode); this.requestedMode = config.mode; this.requestedAt = Date.now(); this.launchState = 'requested';
         this.toast('启动请求已提交，等待检测到游戏进程');
       } catch (e) { this.launchState = 'idle'; throw e; }
     });
@@ -1194,7 +1048,6 @@ class AppState {
   private toastClock = new Map<number, { left: number; since: number; timer: ReturnType<typeof setTimeout> | undefined }>();
 }
 
-const platformReason = (reason: string) => ({ blocked: '关闭 · 禁止模块', 'local-only': '关闭 · 仅限本地', 'no-versus': '关闭 · 对抗类受限', 'flare-managed': '关闭 · 由 Matcha 管理更新' }[reason] ?? reason);
 export type ToastKind = 'info' | 'ok' | 'error';
 export interface Toast { id: number; text: string; title?: string; kind: ToastKind; actions: ToastAction[]; modId?: string; ms: number }
 const ended = (t: ModTask) => t.state === 'done' || t.state === 'failed' || t.state === 'canceled';

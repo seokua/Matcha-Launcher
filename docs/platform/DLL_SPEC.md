@@ -2,7 +2,7 @@
 
 写给想让自己的 DLL 出现在 Matcha「DLL 模组」页、能被玩家一键启停的作者。按做一个模组的顺序排列：先跑通样例，再写包和 manifest，然后编排桌面展示、接入游戏内设置，最后打包交付。
 
-名字约定：Matcha 是启动器，Matcha SDK 是这套插件接口。为保持兼容，下列历史标识保持原样：C 头文件和符号 `l4p_*.h` / `L4P_*`、游戏目录 `bin/l4p/`、平台服务 ID `flare.game-ui` 与 `beacon.source`、结果格式 `flare.report.v1`。
+名字约定：Matcha 是启动器，Matcha SDK 是这套插件接口。当前接口与目录标识为：C 头文件和符号 `l4p_*.h` / `L4P_*`、游戏目录 `bin/l4p/`、平台服务 ID `flare.game-ui` 与 `beacon.source`、结果格式 `flare.report.v1`。
 
 按需查阅：[manifest](#3-manifest-总览) · [动作与结果](#4-动作与结果) · [桌面展示](#5-桌面展示) · [游戏内菜单示例](#61-注册一个只有开关的页面) · [C ABI](#7-c-abi-与线程模型) · [Source 服务](#8-source-服务参考) · [交付与核验](#9-打包交付与核验) · [本地调试](#10-本地调试)。
 
@@ -66,7 +66,6 @@ yourname.hello-hud/
 | `actions` | 是 | 两者 | 可调用动作；无动作写 `[]` | §4 |
 | `loadRole` | 否 | 桌面 | `"dependency"` 表示只做依赖 | §2 |
 | `loadKind` | 否 | 两者 | SDK 包默认 `"sdk"`。`"library"` 用于整体加载已有 DLL，`config` / `actions` 均为 `[]` | §9.1 |
-| `launchScope` | 否 | Core | 旧包兼容字段，只接受 `"insecure"`；实际启动参数由玩家选择的启动方式决定，新 SDK 包通常省略 | — |
 | `developer` | 开发发布核验时必填 | 发布工具、桌面 | 作者、用途、来源、许可、兼容性与能力声明 | §9.2 |
 | `presentation` | 建议 | 桌面 | 列表、合集、详情页的全部展示内容 | §5 |
 
@@ -85,11 +84,10 @@ yourname.hello-hud/
 | `hotkeys` | 快捷键，显示在「怎么用」卡片 | §5.3 |
 | `page` | 详情页内容块 | §5.4 |
 | `links` | 相关链接，详情页末尾自动生成链接块 | §5.4 |
-| `collection` | 旧版单层合集，仍可用；新包请用 `catalog` + `collections` | §5.1 |
 
 ## 4. 动作与结果
 
-动作让桌面详情页和 Matcha 的助手（Agent）能调用你的 DLL：读状态、改设置、执行一次性操作。界面和助手用同一套动作声明。
+动作让桌面详情页调用 DLL：读状态、改设置、执行一次性操作。
 
 ### 4.1 声明动作
 
@@ -199,7 +197,7 @@ DLL 模组页分三层：**大合集 → 小合集 → 功能**。开关在功�
 - **合集信息以第一份声明为准**（按功能 ID 排序），所以同一合集的所有成员请写一致的标题和介绍，改介绍时一起改。
 - 小合集 ID 只在所属大合集内归组，建议也带作者前缀。
 - 标题和作者最多 80 字，`summary` 最多 160 字。
-- 没写 `catalog` 的包进「本机导入」。只写旧版 `collection` 的包照常显示，归入该合集的「全部功能」。
+- 没写 `catalog` 的包进「本机导入」。
 
 ### 5.2 封面
 
@@ -269,7 +267,7 @@ DLL 模组页分三层：**大合集 → 小合集 → 功能**。开关在功�
 
 ### 5.7 资料不全时
 
-通过 GitHub、创意工坊或普通 DLL 接入的功能，由 Agent 补齐简单字段：名称、作者、简介、说明、标签、适用模式、快捷键、来源链接、封面。补充的内容单独保存，详情页会标注来源，作者的 manifest 保持原样。`presentation.page` 写完整的包会原样使用，Agent 不做改写。
+通过 GitHub、创意工坊或本地文件导入的功能可手动补充名称、作者、说明、标签、快捷键、来源链接和封面。补充内容单独保存并标注来源，作者的 manifest 与正文保持原样。
 
 ## 6. 游戏内设置（flare.game-ui）
 
@@ -339,7 +337,7 @@ static void L4P_CALL shutdown() {
 - **关闭或接管**：离开标准模块页、关菜单或失去焦点时会通知 `visibility(context, 0)`。从标准页进入自己的编辑器，令 `change` 返回 `L4P_MENU_CLOSE`；纯自定义入口则留空 `page`，玩家选中时直接收到 `change(context, 0, 0)`。
 - **输入**：标准菜单优先处理导航键；菜单关闭时，自定义 `input` 可接收按键并以非零返回值认领该次按下，服务配对处理抬键。窗口失焦时收回编辑状态。上述回调运行在游戏窗口 / Paint 线程。
 
-完整的设置读写和自定义编辑器见 `native/plugins/ragdoll.supply-radar/radar/flare_session.h`。只想预览菜单时，可用 `native/tests/game_ui_preview.cpp`（编译命令在文件头）；调试雷达接入可构建 `radar_runtime_smoke`、`radar_settings_smoke`，再运行 `node checks/radar-light.mjs`。
+完整的设置读写和自定义编辑器见 `native/plugins/ragdoll.supply-radar/radar/flare_session.h`。只想预览菜单时，可用 `native/tests/game_ui_preview.cpp`（编译命令在文件头）；调试雷达接入可构建 `radar_runtime_smoke`、`radar_settings_smoke`，然后用 `ctest --test-dir native/build-x86 --output-on-failure` 执行对应离线用例。
 
 ## 7. C ABI 与线程模型
 
@@ -605,7 +603,7 @@ L4P_GetPluginApi(uint32_t version, L4P_PluginApiV1* out) {
 
 玩家在「添加 → 本机 DLL / ZIP / 文件夹」选择文件，Matcha 先在暂存区静态检查单包结构、manifest、DLL 位数、SDK 导出和声明过的素材。标准包直接进入预览，列出宿主、目标目录、文件清单和可一并安装的随附依赖。玩家确认后才安装，首次导入默认停用。
 
-- **普通 DLL、混包或缺文件**：按问题清单「交给 Agent 整理」。Agent 从已有文件识别 SDK、整体 DLL 或 L4N 子插件的宿主与布局，在暂存区生成候选包；主 DLL 或签名材料确实缺失时，回到作者来源取完整发行包。原包保留，候选清单仍交玩家确认。资料补充见 §5.7。
+- **普通 DLL、混包或缺文件**：检查后显示问题，请取得作者的完整发行文件；资料补充见 §5.7。
 - **同 ID 更新**：重新选择完整新包并确认新旧版本。更新检验已保存的 `config.json` 是否仍符合新声明，保留兼容配置、启停状态、包外独立数据和手动补充资料；旧包整体备份，回执的 `previousDirectory` 指向备份。包内自有 ini/cfg 的迁移方法由作者说明。玩家退出游戏后再导入或更新。
 
 #### 让本地 ZIP 也收到新版提醒
@@ -620,7 +618,7 @@ L4P_GetPluginApi(uint32_t version, L4P_PluginApiV1* out) {
 
 将示例中的仓库替换为实际 GitHub `owner/name`。用稳定 Release 标签 `v1.2.3` 或 `1.2.3`，包内版本与标签一致，模组 ID 保持不变。附件名支持 `*`；省略 `asset` 时用 `*.zip`。一个 Release 中应恰好有一个匹配的成品包。公开源码的 `developer.source.url` 指向 GitHub 仓库时也能识别来源。已由玩家确认登记的远端来源优先。
 
-导入时登记来源。Matcha 后台每日检查发布元数据，DLL 页的「检查更新」可立即刷新；获取 ZIP 和写入游戏目录分别确认。发布者可在 GitHub **成品附件的 label** 写 `matcha-signer:<64 位证书 SHA-256>` 或 `matcha-signer:unsigned`，帮助玩家在下载前看到换签或撤签提醒。没有说明时先显示「没法确认」；下载后以本机对实际发行包的核验为准。换签，或原来有签名而新版未签名，会保留旧版并提示交给茶茶。
+导入时登记来源。Matcha 后台每日检查发布元数据，DLL 页的「检查更新」可立即刷新；获取 ZIP 和写入游戏目录分别确认。发布者可在 GitHub **成品附件的 label** 写 `matcha-signer:<64 位证书 SHA-256>` 或 `matcha-signer:unsigned`，帮助玩家在下载前看到换签或撤签提醒。没有说明时先显示「没法确认」；下载后以本机对实际发行包的核验为准。换签，或原来有签名而新版未签名，会保留已安装版本并提示核对发布来源。
 
 ### 9.2 让发布包可核验
 
@@ -634,7 +632,7 @@ L4P_GetPluginApi(uint32_t version, L4P_PluginApiV1* out) {
 | `capabilities` | `filesystem`、`network`、`externalPrograms`、`hooks`、`memoryModification` 五个数组逐项说明用途与范围，无该能力填 `[]`。 |
 | `prohibited` | `credentialTheft`、`hiddenDownloadExecution`、`crossProcessInjection`、`antiCheatBypass`、`unfairAdvantage` 五项均显式填 `false`。 |
 
-1. **本地检查工程。** 在工作区根目录运行 `node backend/cli.mjs check-project --plugin-dir native/examples/demo.hello`，把目录换成自己的源码。检查读取 `manifest.json` 和 `plugin.cpp`，按规则号和位置修正 `error`。`ready-for-build` 表示可以进入固定构建，敏感能力仍交维护者核对实现。
+1. **本地检查工程。** 对照本规范核对 manifest 和 SDK 入口，编译完成后在桌面导入检查；危险筛查针对实际 DLL。
 2. **固定输入并比对两份 DLL。** 维护者在断网 Windows Sandbox 以只读源码、SDK 和固定 x86 工具链构建两次。宿主逐字节比较产物，生成 `build-evidence.json` 与列出交付文件大小、SHA-256 的 `release.json`。同一环境两次一致记为 `repeated-byte-identical`；此时 `independentReproduction` 为 `not-run`，`behaviorReview.status` 为 `pending`。当前固定配方支持单个 `plugin.cpp` 的示例型工程；多源文件、额外依赖或素材需先纳入对应配方与交付清单。
 3. **开发签名。** 对 `release.json` 原始字节生成 CMS 分离签名 `release.p7s`，二者随包交付；另行提供并确认开发证书指纹，信任策略由使用方保存在包外。签名后改动 manifest、DLL 或素材须重新生成清单与签名。
 4. **加载前核验。** Core 安装时核验包并在账本绑定发布摘要；启动预检和 Runtime 映射 DLL 前再检查清单、文件完整性、签名、证书有效期与撤销状态。失败项保留具体错误，DLL 停在映射前。磁盘和本次进程的显示见 §9.3；Sandbox、签名与验签命令见[维护者操作手册](RELEASE_VERIFICATION.md)。
@@ -643,7 +641,7 @@ L4P_GetPluginApi(uint32_t version, L4P_PluginApiV1* out) {
 
 ### 9.3 在桌面上看到的状态
 
-**安全检查**覆盖包中的 DLL：查看导入表、字符串、区段和签名结果，并按规则版本和文件 SHA-256 缓存。出现拦截项时，桌面与茶茶的导入都会停止；需留意的能力会列在确认框中。详情页可重新筛查。闭源或私有源码包通过签名核验且没有拦截或需留意项时标为「闭源 · 未发现问题」。
+**安全检查**覆盖包中的 DLL：查看导入表、字符串、区段和签名结果，并按规则版本和文件 SHA-256 缓存。出现拦截项时，桌面导入都会停止；需留意的能力会列在确认框中。详情页可重新筛查。闭源或私有源码包通过签名核验且没有拦截或需留意项时标为「闭源 · 未发现问题」。
 
 「已核验」还要求公开固定提交、本地独立复现及维护者审核。负责审核的人在包外信任策略的 `reviewedReleases` 中登记具体的 `releaseSha256`、`commit`、`independentlyReproduced: true` 和 `maintainerReviewed: true`；摘要及提交须与本次通过签名核验的包一致。未登记时保持「未核验」。
 
@@ -652,7 +650,7 @@ L4P_GetPluginApi(uint32_t version, L4P_PluginApiV1* out) {
 | 界面提示 | 含义 |
 |---|---|
 | 标准 Matcha SDK 包，可以直接导入 | 显示名称、ID、加载方式和文件数；确认文件清单后导入，默认停用。已安装同 ID 时按钮变为「更新…」 |
-| 这是一个普通 DLL / 不是标准 SDK 包，交给 Agent 整理 | 列出缺少的文件和问题，交给 Agent 核对宿主、整理候选包，再确认导入 |
+| 不是完整 SDK 包 | 显示缺少的文件与声明，请取得完整发行包后重新检查 |
 | 没法导入这个包 | 列出具体问题和对应文件；原文件和游戏目录保持原样 |
 
 **核验状态**（功能列表和详情页）：
@@ -691,7 +689,7 @@ set_target_properties(hello_hud PROPERTIES PREFIX "" OUTPUT_NAME "plugin"
 configure_file(examples/yourname.hello-hud/manifest.json "${hud_pkg}/manifest.json" COPYONLY)
 ```
 
-运行 `cmake --build native/build-x86 --target hello_hud`，把声明的素材一并放入产物目录。先静态检查 `node backend/cli.mjs validate-plugin --plugin-dir native/build-x86/dist/bin/l4p/plugins/yourname.hello-hud`，再按 §9.1 打包。
+运行 `cmake --build native/build-x86 --target hello_hud`，把声明的素材一并放入产物目录。从桌面导入构建产物，检查清单与 DLL，再按 §9.1 打包。
 
 ### 10.2 用离线宿主看一次完整调用
 
@@ -712,21 +710,8 @@ $stage = Get-ChildItem native/build-x86 -Directory -Filter 'smoke-*-main' |
 & .\native\build-x86\fixtures\l4p_smoke.exe "$($stage.FullName)\bin\dxvk_d3d9.dll" serve
 ```
 
-宿主打印 PID、管道名和状态 JSON。保持该窗口打开，在项目根目录的另一终端查询状态，向**这个离线宿主**发送只读的 `hello`：
+宿主打印 PID、管道名和状态 JSON，`serve` 场景会执行声明的 `hello` 动作。回到宿主窗口按 Enter 显式关停。要调自己的动作，在合成目录副本放入自己的包和精确版本依赖，将 ID 按依赖在前的次序写入 `bin/l4p/enabled.txt`，并修改 `native/tests/smoke.cpp` 的夹具请求。
 
-```powershell
-$fixturePid = Read-Host '离线宿主打印的 PID'
-node backend/cli.mjs runtime-status --pid $fixturePid
-node --input-type=module -e "
-  import { runtimeRequest } from './backend/core.mjs';
-  const reply = await runtimeRequest(Number(process.argv[1]), {
-    type: 'invoke', pluginId: 'demo.hello', actionId: 'hello', params: {name: 'survivor'}
-  });
-  console.log(reply.result);
-" $fixturePid
-```
-
-回到宿主窗口按 Enter 即显式关停。要调自己的只读动作，在合成目录的副本中放入自己的包和精确版本的依赖，将 ID 按依赖在前的顺序写入副本的 `bin/l4p/enabled.txt`。对副本运行 `serve`，把上面的 PID、插件 ID、动作 ID 和参数换成对应值即可。
 
 **按失败阶段找原因。** 在合成目录的 `bin/l4p/logs/runtime-<pid>.jsonl` 按 `pluginId` 找初始化和动作记录，例如 `Action completed: hello`。同目录的 `shim-<pid>.log` 记录图形入口与后端选择。状态中的 `stage`、`error` / `errorCode` 会区分依赖版本、发布核验、DLL 加载、ABI 身份和初始化失败；若有 `nativeError`，同时查看 Windows 错误码。
 

@@ -1,207 +1,198 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
-use std::{collections::HashMap, io::{BufRead, BufReader, Write}, path::PathBuf, process::{Child, ChildStdin, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
 use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::oneshot;
 mod browser;
-mod agent_window;
-mod launcher;
-mod vpk_drop;
-mod gamemaps;
-mod legacy;
 #[cfg(windows)]
 mod clipboard;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+mod gamemaps;
+mod launcher;
+mod vpk_drop;
 
 type Reply = Result<Value, String>;
-const BETA_ID: &str = "com.matcha.launcher.beta";
-type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Reply>>>>;
-struct BridgeState { bridge: Option<Bridge>, error: Option<String> }
-struct Bridge {
-    stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<Child>,
-    pending: Pending,
-    sequence: AtomicU64,
-    community_active: Arc<AtomicBool>,
-    community_busy: Arc<AtomicBool>,
+
+struct DesktopState {
+    service: Arc<matcha_core::Service>,
+    remote: Remote,
+    closing: AtomicBool,
 }
-impl Bridge {
-    fn start(app: &tauri::AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = if cfg!(debug_assertions) {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
-        } else { app.path().resource_dir()? };
-        // Node's Windows entry resolver rejects the \\?\ prefix returned by
-        // resource_dir. Normalize it before passing paths to the child process.
-        let root = dunce::simplified(&root).to_path_buf();
-        let node = std::env::var_os("BEACON_NODE").unwrap_or_else(|| {
-            if cfg!(debug_assertions) { "node".into() } else { root.join("runtime").join("node.exe").into_os_string() }
-        });
-        let data = browser::data_dir(app)?;
-        std::fs::create_dir_all(data.join("logs"))?;
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(data.join("logs").join("desktop-service.log"))?;
-        let mut cmd = Command::new(node);
-        cmd.arg(root.join("backend").join("desktop").join("host.mjs"))
-            .current_dir(&root)
-            .env("BEACON_DATA_DIR", &data)
-            .env("MATCHA_CHANNEL", if app.config().identifier == BETA_ID { "beta" } else { "stable" })
-            .env("MATCHA_APP_VERSION", app.package_info().version.to_string())
-            .env("FLARE_DESKTOP_DIR", app.path().desktop_dir()?)
-            .env("FLARE_GAMEMAPS_WEBVIEW", "1")
-            .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(log));
-        #[cfg(windows)] cmd.creation_flags(0x08000000);
-        let mut child = cmd.spawn()?;
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        let replies = pending.clone();
-        let community_active = Arc::new(AtomicBool::new(false));
-        let acceleration = community_active.clone();
-        let community_busy = Arc::new(AtomicBool::new(false));
-        let changing = community_busy.clone();
-        let app = app.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                let Ok(record) = serde_json::from_str::<Value>(&line) else {
-                    let _ = app.emit("beacon-event", json!({"type":"bridge_fault","error":{"message":"本地服务返回了无效消息。"}}));
-                    continue;
+type NativeReply = matcha_core::Result<Value>;
+struct Remote {
+    pending: Mutex<HashMap<String, (oneshot::Sender<NativeReply>, matcha_core::Context)>>,
+}
+impl Remote {
+    fn receive(&self, app: &tauri::AppHandle, value: Value) {
+        let id = value["id"].as_str().unwrap_or_default();
+        if value["type"] == "gamemaps_response" {
+            if let Some((tx, _)) = self.pending.lock().expect("remote").remove(id) {
+                let result = if value["error"].is_object() {
+                    Err(matcha_core::Error::new(
+                        value["error"]["code"].as_str().unwrap_or("gamemaps_error"),
+                        value["error"]["message"]
+                            .as_str()
+                            .unwrap_or("GameMaps 请求失败。"),
+                    ))
+                } else {
+                    Ok(value["result"].clone())
                 };
-                if record["type"] == "gamemaps_request" {
-                    gamemaps::register(record["id"].as_str().unwrap_or(""));
-                    let a = app.clone();
-                    tauri::async_runtime::spawn(async move { gamemaps::handle(a, record).await; });
-                } else if record["type"] == "gamemaps_cancel" {
-                    gamemaps::cancel(&app, record["id"].as_str().unwrap_or(""), record["paused"] == true);
-                } else if record["type"] == "gamemaps_grant" {
+                let _ = tx.send(result);
+            }
+        } else if value["type"] == "gamemaps_progress" {
+            let context = self
+                .pending
+                .lock()
+                .ok()
+                .and_then(|pending| pending.get(id).map(|(_, ctx)| ctx.clone()));
+            if let Some(ctx) = context {
+                ctx.report(value["progress"].clone());
+            }
+        } else if value["type"] == "gamemaps_budget" {
+            let context = self
+                .pending
+                .lock()
+                .ok()
+                .and_then(|pending| pending.get(id).map(|(_, ctx)| ctx.clone()));
+            if let Some(ctx) = context {
+                let handle = app.clone();
+                let id = id.to_owned();
+                let max = value["bytes"]
+                    .as_u64()
+                    .filter(|n| *n > 0 && *n <= 256 * 1024)
+                    .unwrap_or(0) as usize;
+                tauri::async_runtime::spawn(async move {
+                    let granted = if max > 0 {
+                        ctx.take_bytes(max).await.ok()
+                    } else {
+                        None
+                    };
                     #[cfg(windows)]
-                    gamemaps::transfer::grant(record["id"].as_str().unwrap_or(""), record["bytes"].as_u64().unwrap_or(0));
-                } else if record["type"] == "event" {
-                    if record["event"]["type"]=="storage_layout" { browser::storage::layout(&app,&record["event"]);continue; }
-                    if record["event"]["type"] == "community_acceleration" {
-                        acceleration.store(record["event"]["status"]["active"].as_bool().unwrap_or(false), Ordering::Relaxed);
-                        changing.store(matches!(record["event"]["status"]["phase"].as_str(), Some("starting" | "running" | "stopping")), Ordering::Relaxed);
+                    if let Some(bytes) = granted {
+                        gamemaps::transfer::grant(&id, bytes as u64);
                     }
-                    let _ = app.emit("beacon-event", &record["event"]);
-                } else if let Some(id) = record["id"].as_str() {
-                    if let Some(tx) = replies.lock().unwrap().remove(id) { let _ = tx.send(Ok(record)); }
-                }
+                    if granted.is_none() {
+                        gamemaps::cancel(&handle, &id, false);
+                    }
+                });
             }
-            acceleration.store(false, Ordering::Relaxed);
-            changing.store(false, Ordering::Relaxed);
-            for (_, tx) in replies.lock().unwrap().drain() { let _ = tx.send(Err("本地服务已退出，请重新打开 Matcha。".into())); }
-            let _ = app.emit("beacon-event", json!({"type":"bridge_exit"}));
+        }
+    }
+    fn request(
+        &self,
+        app: &tauri::AppHandle,
+        mut params: Value,
+        ctx: &matcha_core::Context,
+    ) -> NativeReply {
+        ctx.check()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, mut rx) = oneshot::channel();
+        params["id"] = json!(id);
+        self.pending
+            .lock()
+            .map_err(|_| matcha_core::Error::new("service_poisoned", "浏览器服务需要重启。"))?
+            .insert(id.clone(), (tx, ctx.clone()));
+        gamemaps::register(&id);
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            gamemaps::handle(handle, params).await;
         });
-        Ok(Self { stdin: Mutex::new(Some(stdin)), child: Mutex::new(child), pending, sequence: AtomicU64::new(0), community_active, community_busy })
-    }
-    fn send(&self, value: &Value) {
-        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() { let _ = writeln!(stdin, "{}", value); }
-    }
-    fn close(&self) {
-        let wait = if self.community_busy.load(Ordering::Relaxed) { 250 } else { 80 };
-        self.stdin.lock().unwrap().take(); // EOF lets Core and Pi finish their owned work.
-        let mut child = self.child.lock().unwrap();
-        for _ in 0..wait {
-            if let Ok(Some(_)) = child.try_wait() { return; }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-#[tauri::command]
-async fn beacon_call(webview: tauri::Webview, state: tauri::State<'_, BridgeState>, command: String, params: Option<Value>, confirmation: Option<Value>) -> Reply {
-    // The assistant attaches to the same service as main. Browser tabs and
-    // GameMaps carriers never get the launcher bridge, even inside main's window.
-    if !(webview.label() == "agent" && command.starts_with("pi-")) {
-        browser::require_shell(&webview)?;
-    }
-    if matches!(command.as_str(), "launcher-behavior-get" | "launcher-behavior-set") {
-        let value = launcher::behavior(webview.app_handle(), &command, params.as_ref());
-        return Ok(match value { Ok(result) => json!({"ok":true,"result":result}),
-            Err(e) => json!({"ok":false,"error":{"code":"launcher_settings","message":e.to_string()}}) });
-    }
-    // Pi compaction calls the model; allow its five-minute deadline plus IPC margin.
-    let timeout_secs = if command == "pi-command" && params.as_ref().and_then(|p| p.get("type")).and_then(Value::as_str) == Some("compact") { 330 }
-        else if command == "community-set" { 300 } // Allow time for Windows consent and the engine's readiness checks.
-        else { 120 };
-    let bridge = state.bridge.as_ref().ok_or_else(|| state.error.clone().unwrap_or_else(|| "本地服务尚未连接。".into()))?;
-    let id = format!("desktop-{}", bridge.sequence.fetch_add(1, Ordering::Relaxed));
-    let (tx, rx) = oneshot::channel();
-    bridge.pending.lock().unwrap().insert(id.clone(), tx);
-    let line = format!("{}\n", json!({"id":id,"command":command,"params":params.unwrap_or(json!({})),"confirmation":confirmation}));
-    let write_result = {
-        let mut guard = bridge.stdin.lock().unwrap();
-        guard.as_mut().ok_or_else(|| "本地服务已关闭。".to_string()).and_then(|stdin| stdin.write_all(line.as_bytes()).map_err(|e| e.to_string()))
-    };
-    if let Err(e) = write_result { bridge.pending.lock().unwrap().remove(&id); return Err(e); }
-    match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
-        Ok(Ok(reply)) => reply,
-        other => {
-            bridge.pending.lock().unwrap().remove(&id);
-            Err(if other.is_err() { "等待本地服务超时。操作可能仍在进行，请刷新状态后处理。" } else { "本地服务连接已断开。" }.into())
-        }
-    }
-}
-
-// Only local shell views and paths granted by the native picker/drop are eligible.
-#[tauri::command]
-async fn chat_attachment(webview: tauri::Webview, path: PathBuf) -> Result<Value, String> {
-    if !matches!(webview.label(), "agent" | "main") || !path.is_absolute() || !webview.app_handle().asset_protocol_scope().is_allowed(&path) {
-        return Err("请从本机选择或拖入文件。".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        use base64::prelude::*;
-        use std::io::Read;
-        let name = path.file_name().ok_or("缺少文件名")?.to_string_lossy();
-        let stat = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if !stat.is_file() { return Err("请选择普通文件。".to_string()); }
-        let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        let mime = match ext.as_str() { "png"=>"image/png", "jpg"|"jpeg"=>"image/jpeg", "webp"=>"image/webp", "gif"=>"image/gif", _=>"" };
-        let text = matches!(ext.as_str(),"txt"|"cfg"|"ini"|"log"|"md"|"json"|"jsonl"|"csv"|"tsv"|"xml"|"yaml"|"yml"|"toml"|"vdf"|"vmt"|"nut"|"js"|"ts"|"py"|"cpp"|"h"|"css"|"html"|"sh"|"bat"|"ps1");
-        let mut result = json!({"name":name, "path":path, "size":stat.len()});
-        let limit = if !mime.is_empty() { 5*1024*1024 } else if text { 32*1024 } else { 0 };
-        if limit > 0 && stat.len() <= limit {
-            let mut buf = Vec::new();
-            std::fs::File::open(&path).map_err(|e|e.to_string())?.take(limit+1).read_to_end(&mut buf).map_err(|e|e.to_string())?;
-            if buf.len() as u64 <= limit {
-                if !mime.is_empty() { result["image"] = json!({"type":"image","mimeType":mime,"data":BASE64_STANDARD.encode(buf)}); }
-                else if let Ok(body) = std::str::from_utf8(&buf) { if !body.contains('\0') { result["text"] = json!(body); } }
+        let started = Instant::now();
+        let mut canceled = false;
+        let result = loop {
+            match rx.try_recv() {
+                Ok(result) => break result,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    break Err(matcha_core::Error::new(
+                        "gamemaps_closed",
+                        "浏览器请求已关闭。",
+                    ))
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
             }
+            if !canceled
+                && (ctx.check().is_err() || started.elapsed() > Duration::from_secs(45 * 60))
+            {
+                canceled = true;
+                gamemaps::cancel(app, &id, false);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        self.pending.lock().expect("remote").remove(&id);
+        if canceled {
+            ctx.check()?;
         }
-        Ok(result)
-    }).await.map_err(|e| e.to_string())?
-}
-
-// Ctrl+V 粘贴资源管理器里复制的文件：读剪贴板文件列表，放进与拖放相同的授权范围，再由 chat_attachment 读取。
-#[tauri::command]
-async fn chat_clipboard_files(webview: tauri::Webview) -> Result<Value, String> {
-    if !matches!(webview.label(), "agent" | "main") { return Err("只能粘贴到茶茶对话。".into()); }
-    #[cfg(windows)]
-    let paths = tauri::async_runtime::spawn_blocking(clipboard::file_list).await.map_err(|e| e.to_string())??;
-    #[cfg(not(windows))]
-    let paths: Vec<PathBuf> = Vec::new();
-    let scope = webview.app_handle().asset_protocol_scope();
-    let (mut files, mut folders) = (Vec::new(), 0);
-    for path in paths {
-        match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() && path.is_absolute() => { scope.allow_file(&path).map_err(|e| e.to_string())?; files.push(path); }
-            Ok(m) if m.is_dir() => folders += 1,
-            _ => {}
+        result
+    }
+    fn close(&self, app: &tauri::AppHandle) {
+        for (id, (_, ctx)) in self.pending.lock().expect("remote").iter() {
+            ctx.cancelled.store(true, Ordering::Release);
+            gamemaps::cancel(app, id, false);
         }
     }
-    Ok(json!({ "paths": files, "folders": folders }))
+}
+#[tauri::command]
+async fn beacon_call(
+    webview: tauri::Webview,
+    state: tauri::State<'_, DesktopState>,
+    command: String,
+    params: Option<Value>,
+    confirmation: Option<Value>,
+) -> Reply {
+    browser::require_shell(&webview)?;
+    if matches!(
+        command.as_str(),
+        "launcher-behavior-get" | "launcher-behavior-set"
+    ) {
+        return Ok(
+            match launcher::behavior(webview.app_handle(), &command, params.as_ref()) {
+                Ok(v) => json!({"ok":true,"result":v}),
+                Err(e) => {
+                    json!({"ok":false,"error":{"code":"launcher_settings","message":e.to_string()}})
+                }
+            },
+        );
+    }
+    if state.closing.load(Ordering::Acquire) {
+        return Ok(matcha_core::envelope(Err(matcha_core::Error::new(
+            "service_closing",
+            "服务正在关闭。",
+        ))));
+    }
+    let service = state.service.clone();
+    let input = params.unwrap_or_else(|| json!({}));
+    if serde_json::to_vec(&input).map_err(|e| e.to_string())?.len() > 32 * 1024 * 1024 {
+        return Err("请求超过 32 MiB。".into());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        service.dispatch(
+            &command,
+            input,
+            confirmation.unwrap_or(Value::Null),
+            &matcha_core::Context::default(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(matcha_core::envelope(result))
 }
 
 #[tauri::command]
 async fn mod_clipboard_read(webview: tauri::Webview) -> Result<Vec<PathBuf>, String> {
     browser::require_shell(&webview)?;
     #[cfg(windows)]
-    return tauri::async_runtime::spawn_blocking(clipboard::file_list).await.map_err(|e| e.to_string())?;
+    return tauri::async_runtime::spawn_blocking(clipboard::file_list)
+        .await
+        .map_err(|e| e.to_string())?;
     #[cfg(not(windows))]
     Ok(Vec::new())
 }
@@ -212,8 +203,9 @@ async fn mod_clipboard_write(webview: tauri::Webview, paths: Vec<PathBuf>) -> Re
     #[cfg(windows)]
     {
         let owner = webview.window().hwnd().map_err(|e| e.to_string())?.0 as isize;
-        return tauri::async_runtime::spawn_blocking(move || clipboard::write_file_list(owner, &paths))
-            .await.map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || clipboard::write_file_list(owner, &paths))
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(not(windows))]
     Err("请在 Windows 桌面版复制 VPK 文件。".into())
@@ -228,11 +220,17 @@ async fn mod_drag_out(webview: tauri::Webview, paths: Vec<PathBuf>) -> Result<bo
     {
         let window = webview.window();
         let (tx, rx) = oneshot::channel();
-        webview.app_handle().run_on_main_thread(move || {
-            let result = window.hwnd().map_err(|e| e.to_string()).and_then(|hwnd| clipboard::drag_file_list(hwnd.0 as isize, &paths));
-            let _ = tx.send(result);
-        }).map_err(|e| e.to_string())?;
-        return rx.await.map_err(|e| e.to_string())?;
+        webview
+            .app_handle()
+            .run_on_main_thread(move || {
+                let result = window
+                    .hwnd()
+                    .map_err(|e| e.to_string())
+                    .and_then(|hwnd| clipboard::drag_file_list(hwnd.0 as isize, &paths));
+                let _ = tx.send(result);
+            })
+            .map_err(|e| e.to_string())?;
+        rx.await.map_err(|e| e.to_string())?
     }
     #[cfg(not(windows))]
     Err("请在 Windows 桌面版拖出 VPK 文件。".into())
@@ -243,13 +241,24 @@ async fn mod_drag_out(webview: tauri::Webview, paths: Vec<PathBuf>) -> Result<bo
 #[tauri::command]
 fn wallpaper_video(webview: tauri::Webview, path: PathBuf) -> Result<u64, String> {
     browser::require_shell(&webview)?;
-    let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
     if !path.is_absolute() || !matches!(ext.as_str(), "mp4" | "webm" | "m4v" | "mov") {
         return Err("动态壁纸支持 MP4、WebM 视频".into());
     }
-    let meta = std::fs::metadata(&path).map_err(|_| "找不到这个视频，可能被移动或删除了".to_string())?;
-    if !meta.is_file() { return Err("找不到这个视频，可能被移动或删除了".into()); }
-    webview.app_handle().asset_protocol_scope().allow_file(&path).map_err(|e| e.to_string())?;
+    let meta =
+        std::fs::metadata(&path).map_err(|_| "找不到这个视频，可能被移动或删除了".to_string())?;
+    if !meta.is_file() {
+        return Err("找不到这个视频，可能被移动或删除了".into());
+    }
+    webview
+        .app_handle()
+        .asset_protocol_scope()
+        .allow_file(&path)
+        .map_err(|e| e.to_string())?;
     Ok(meta.len())
 }
 
@@ -260,7 +269,9 @@ fn wallpaper_images(webview: tauri::Webview, paths: Vec<PathBuf>) -> Result<Valu
     browser::require_shell(&webview)?;
     const EXTS: [&str; 8] = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "jfif"];
     let is_image = |p: &std::path::Path| {
-        p.extension().map(|e| EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
+        p.extension()
+            .map(|e| EXTS.contains(&e.to_string_lossy().to_lowercase().as_str()))
+            .unwrap_or(false)
     };
     let mut files: Vec<(PathBuf, u64)> = Vec::new();
     let mut missing: Vec<PathBuf> = Vec::new();
@@ -279,7 +290,9 @@ fn wallpaper_images(webview: tauri::Webview, paths: Vec<PathBuf>) -> Result<Valu
                 found.sort_by(|a, b| a.0.cmp(&b.0));
                 files.extend(found.into_iter().take(200));
             }
-            Ok(m) if path.is_absolute() && m.is_file() && is_image(&path) => files.push((path, m.len())),
+            Ok(m) if path.is_absolute() && m.is_file() && is_image(&path) => {
+                files.push((path, m.len()))
+            }
             _ => missing.push(path),
         }
     }
@@ -294,13 +307,14 @@ fn wallpaper_images(webview: tauri::Webview, paths: Vec<PathBuf>) -> Result<Valu
 }
 
 fn main() {
-    // 必须在 Builder 之前：WebView2 的存储目录按 identifier 定位。
     let context = tauri::generate_context!();
-    if context.config().identifier != BETA_ID { legacy::migrate_data_dir(); }
-    let vpk_drop::LaunchRequest { paths, show_window } = vpk_drop::launch_request(std::env::args_os());
+    let vpk_drop::LaunchRequest { paths, show_window } =
+        vpk_drop::launch_request(std::env::args_os());
     let builder = tauri::Builder::default().manage(vpk_drop::Drops::new(paths));
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| vpk_drop::forward(app, args)));
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        vpk_drop::forward(app, args)
+    }));
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -308,7 +322,15 @@ fn main() {
             launcher::setup(app)?;
             let handle = app.handle().clone();
             app.notification().on_action(move |action| {
-                if action.action_id() != "tap" || action.notification().and_then(|n| n.extra().get("route")).and_then(Value::as_str) != Some("downloads") { return; }
+                if action.action_id() != "tap"
+                    || action
+                        .notification()
+                        .and_then(|n| n.extra().get("route"))
+                        .and_then(Value::as_str)
+                        != Some("downloads")
+                {
+                    return;
+                }
                 if let Some(main) = handle.get_webview_window("main") {
                     let _ = main.show();
                     let _ = main.unminimize();
@@ -317,37 +339,137 @@ fn main() {
                 }
             })?;
             app.manage(browser::BrowserState::new(app.handle())?);
-            let state = match Bridge::start(app.handle()) {
-                Ok(bridge) => BridgeState { bridge: Some(bridge), error: None },
-                Err(error) => BridgeState { bridge: None, error: Some(format!("本地服务启动失败：{}。请从完整的 Matcha 文件夹启动程序。", error)) },
+
+            let service = matcha_core::Service::new(
+                browser::data_dir(app.handle())?,
+                app.package_info().version.to_string(),
+            )?;
+            let resources = if cfg!(debug_assertions) {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                app.path().resource_dir()?
             };
-            app.manage(state);
-            if show_window { launcher::show(app.handle()); }
+            service.set_resources(resources.clone());
+            let handle = app.handle().clone();
+            service.set_events(Arc::new(move |event| {
+                if event["type"] == "storage_layout" {
+                    browser::storage::layout(&handle, &event);
+                }
+                let _ = handle.emit_to("main", "beacon-event", event);
+            }));
+            app.manage(DesktopState {
+                service: service.clone(),
+                remote: Remote {
+                    pending: Mutex::new(HashMap::new()),
+                },
+                closing: AtomicBool::new(false),
+            });
+            let handle = app.handle().clone();
+            service.set_native(Arc::new(move |action, params, ctx| match action {
+                "gamemaps" => handle
+                    .state::<DesktopState>()
+                    .remote
+                    .request(&handle, params, ctx),
+                "storage" => {
+                    tauri::async_runtime::block_on(browser::storage::request(&handle, &params))
+                        .map_err(|(code, message)| matcha_core::Error::new(&code, message))
+                }
+                "storage-layout" => {
+                    browser::storage::layout(&handle, &params);
+                    Ok(json!({}))
+                }
+                "desktop-dir" => handle
+                    .path()
+                    .desktop_dir()
+                    .map(|p| json!(p))
+                    .map_err(|e| matcha_core::Error::new("desktop_required", e.to_string())),
+                "resource-path" => {
+                    let path = params["path"].as_str().unwrap_or_default();
+                    if PathBuf::from(path)
+                        .components()
+                        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                    {
+                        return Err(matcha_core::Error::new("resource_path", "资源路径无效。"));
+                    }
+                    Ok(json!(resources.join(path)))
+                }
+                "reveal-path" | "open-url" => {
+                    let mut command = std::process::Command::new(if action == "open-url" {
+                        "rundll32.exe"
+                    } else {
+                        "explorer.exe"
+                    });
+                    if action == "open-url" {
+                        command.args([
+                            "url.dll,FileProtocolHandler",
+                            params["url"].as_str().unwrap_or_default(),
+                        ]);
+                    } else {
+                        let path = PathBuf::from(params["path"].as_str().unwrap_or_default());
+                        if path.is_dir() {
+                            command.arg(path);
+                        } else {
+                            command.arg(format!("/select,{}", path.display()));
+                        }
+                    }
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        command.creation_flags(0x08000000);
+                    }
+                    command
+                        .spawn()
+                        .map_err(|e| matcha_core::Error::new("shell_open", e.to_string()))?;
+                    Ok(json!({"status":"opened"}))
+                }
+                _ => Err(matcha_core::Error::new(
+                    "native_action",
+                    format!("未知桌面操作：{action}"),
+                )),
+            }));
+            browser::storage::layout(app.handle(), &service.storage_layout()?);
+            service.start();
+            if show_window {
+                launcher::show(app.handle());
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![chat_attachment, chat_clipboard_files, mod_clipboard_read, mod_clipboard_write, mod_drag_out, vpk_drop::take_vpk_drops, wallpaper_video, wallpaper_images, beacon_call, browser::browser_call, agent_window::dock_agent_window])
-        .on_window_event(|window, event| match (window.label(), event) {
-            ("main", WindowEvent::CloseRequested { api, .. }) => {
+        .invoke_handler(tauri::generate_handler![
+            mod_clipboard_read,
+            mod_clipboard_write,
+            mod_drag_out,
+            vpk_drop::take_vpk_drops,
+            wallpaper_video,
+            wallpaper_images,
+            beacon_call,
+            browser::browser_call
+        ])
+        .on_window_event(|window, event| {
+            if let ("main", WindowEvent::CloseRequested { api, .. }) = (window.label(), event) {
                 api.prevent_close();
-                if window.hide().is_err() { let _ = window.minimize(); }
-                {
-                    if let Some(agent) = window.get_webview_window("agent") { let _ = agent.hide(); }
-                    let _ = window.emit_to("main", "matcha://to-main", json!({"type":"hidden"}));
+                if window.hide().is_err() {
+                    let _ = window.minimize();
                 }
             }
-            ("agent", WindowEvent::CloseRequested { api, .. }) => {
-                // Alt+F4 on the companion has the same semantics as its fold button.
-                if window.hide().is_ok() {
-                    api.prevent_close();
-                    let _ = window.emit_to("main", "matcha://to-main", json!({"type":"hidden"}));
-                }
-            }
-            ("main", WindowEvent::Destroyed) => {
-                if let Some(agent) = window.get_webview_window("agent") { let _ = agent.destroy(); }
-            }
-            ("main", event) => agent_window::follow(window, event),
-            _ => {}
         })
-        .build(context).expect("Matcha desktop initialization failed");
-    app.run(|app, event| { if let tauri::RunEvent::Exit = event { if let Some(bridge) = &app.state::<BridgeState>().bridge { bridge.close(); } } });
+        .build(context)
+        .expect("Matcha desktop initialization failed");
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            let state = app.state::<DesktopState>();
+            if !state.closing.swap(true, Ordering::AcqRel) {
+                api.prevent_exit();
+                state.remote.close(app);
+                let service = state.service.clone();
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    service.close();
+                    handle.exit(0);
+                });
+            }
+        }
+    });
 }

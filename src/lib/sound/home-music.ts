@@ -1,8 +1,8 @@
 import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { resolveResource } from '@tauri-apps/api/path';
 import { assetStore } from '../theme/asset-store';
+import { homeMusicResource, staticResource } from '../resources';
 
-const track = 'media/home-relax.mp3';
 export const localMusic = assetStore<File>('matcha-home-music', 'track');
 
 /** Probe the selected file before replacing the user's previous track. Never play the probe. */
@@ -25,6 +25,6 @@ export async function checkMusicFile(file: File) {
 }
 
 export async function homeMusicUrl() {
-  if (isTauri() && !import.meta.env.DEV) return convertFileSrc(await resolveResource(track));
-  return `${import.meta.env.BASE_URL}${track}`;
+  if (isTauri() && !import.meta.env.DEV) return convertFileSrc(await resolveResource(homeMusicResource));
+  return staticResource(homeMusicResource);
 }

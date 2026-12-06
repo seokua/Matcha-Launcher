@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appIcon } from '../resources';
   // 设置页「关于」：版本与检查更新、快捷键、用到的开源组件。检查更新走后端 update-check。
   import { onMount } from 'svelte';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -14,7 +15,6 @@
 
   let update = $state<UpdateInfo | null>(null);
   let checking = $state(false);
-  let updateMissing = $state(!desktop);
   onMount(() => { void loadAppInfo(); });
 
   async function check() {
@@ -22,19 +22,15 @@
     const r = await launcherApi.checkUpdate();
     checking = false;
     if (r.ok) update = r.value;
-    else if (r.missing) updateMissing = true;
     else app.toast(r.error);
   }
   function open(url: string) { browser.open(url); app.route = 'browser'; }
 
   const SHORTCUTS = [
-    { keys: ['Ctrl', 'K'], label: '叫出茶茶，光标放进输入框' },
-    { keys: ['Esc'], label: '收起茶茶' },
     { keys: ['Ctrl', 'F7'], label: '游戏里打开 Matcha 模组菜单' },
   ];
   const CREDITS = [
-    { name: 'pi', note: '茶茶的模型连接与工具调用', license: 'MIT' },
-    { name: 'Steam++ 3.2.0', note: 'Steam 社区加速', license: 'GPL-3.0', url: 'https://github.com/BeyondDimension/SteamTools/tree/3.2.0' },
+    { name: 'Steamworks API', note: '本机 Steam 好友状态', license: 'Valve Steamworks SDK', url: 'https://partner.steamgames.com/doc/sdk' },
     { name: 'DSH Browser 0.4.1', note: '内置浏览器的标签页', license: 'Apache-2.0', url: 'https://github.com/Nono-neko/dsh-browser' },
     { name: '荆南麦圆体 1.20', note: '默认界面字体', license: 'OFL-1.1', url: 'https://github.com/maoken-fonts/KNMaiyuan' },
     { name: 'Tauri · Svelte · Lucide · Geist', note: '桌面壳、界面框架、图标和等宽字体', license: 'MIT · MIT · ISC · OFL-1.1' },
@@ -45,15 +41,15 @@
   <h2>关于</h2>
   <div class="card">
     <div class="line app">
-      <img src="/matcha.png" alt="" width="40" height="40" />
+      <img src={appIcon} alt="" width="40" height="40" />
       <div class="lt"><b>Matcha<span class="w mono">v{appInfo.version}</span></b></div>
     </div>
     <div class="line">
-      <div class="lt"><b>检查更新{#if desktop && updateMissing}<span class="soon">即将支持</span>{/if}</b>
+      <div class="lt"><b>检查更新</b>
         {#if update}<span class="sub">{update.hasUpdate ? `有新版本 v${update.latest}${update.publishedAt ? ` · ${new Date(update.publishedAt).toLocaleDateString()}` : ''}` : '已经是最新版本'}</span>{:else if !desktop}<span class="sub">桌面版可用</span>{/if}</div>
       <div class="row">
         {#if update?.hasUpdate && update.url}<button class="btn primary" onclick={() => open(update!.url!)}><ExternalLink size={14} />查看新版本</button>{/if}
-        <button class="btn" disabled={updateMissing || checking} onclick={check}>{#if checking}<LoaderCircle size={14} class="spin" />{:else}<RefreshCw size={14} />{/if}检查</button>
+        <button class="btn" disabled={!desktop || checking} onclick={check}>{#if checking}<LoaderCircle size={14} class="spin" />{:else}<RefreshCw size={14} />{/if}检查</button>
       </div>
     </div>
     {#if update?.hasUpdate && update.notes}<p class="note notes">{update.notes}</p>{/if}

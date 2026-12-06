@@ -22,7 +22,6 @@ let chars = 0;
 const queue: ThumbMod[] = [];
 const queued = new Set<string>();
 let running = 0;
-let unsupported = false;
 
 const asset=(m:ThumbMod)=>('referenceKind' in m?'fav-asset:':'')+m.id;
 const key = (m: ThumbMod) => m.trashId ? `trash:${m.trashId}` : `${asset(m)}@${m.updatedAt}`;
@@ -77,7 +76,7 @@ function pump() {
       return r;
     }) : api.modThumbnail(asset(m)))
       .then(async (r) => put(k, r?.dataUrl ? await shrink(r.dataUrl) : null))
-      .catch((e) => { if (!m.trashId && (e as { code?: string })?.code === 'unsupported_capability') unsupported = true; })
+      .catch(() => {})
       .finally(() => { running--; queued.delete(k); pump(); });
   }
 }
@@ -88,7 +87,7 @@ export const thumbs = {
   load(m: ThumbMod) {
     const k = key(m);
     const canFetchCover = !!m.workshopId || /^(?:workshop\/)?[1-9][0-9]{0,19}\.vpk$/i.test(m.id);
-    if ((!m.trashId && unsupported) || (!m.hasThumbnail && (m.trashId || !canFetchCover)) || k in cache || none.has(k) || queued.has(k)) return;
+    if ((!m.hasThumbnail && (m.trashId || !canFetchCover)) || k in cache || none.has(k) || queued.has(k)) return;
     queued.add(k);
     queue.push(m);
     pump();

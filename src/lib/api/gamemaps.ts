@@ -35,7 +35,6 @@ export interface GmDetail extends GmItem {
   linked: GmItem[];
 }
 
-export const gmMissing = (e: unknown) => ['unsupported_capability', 'unknown_command'].includes((e as { code?: string })?.code ?? '');
 export const gmBlocked = (e: unknown) => (e as { code?: string })?.code === 'gamemaps_blocked';
 export const GM_HOME = 'https://www.gamemaps.com/l4d2';
 export const gmImage = (u: string) => (!u ? '' : u.startsWith('//') ? `https:${u}` : u.startsWith('/') ? `https://www.gamemaps.com${u}` : u);

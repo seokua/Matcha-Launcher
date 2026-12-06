@@ -1,6 +1,6 @@
 <script lang="ts">
   // DLL 页的「可以更新」：加载器、L4N / DXVK、来源有新版的模组，一处看全。
-  // 签名换了或没签名的新版不给一键更新，先交给茶茶核对。
+  // 签名换了或没签名的新版不给一键更新，先核对发布来源。
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import { app } from '../stores/app.svelte';
 
@@ -38,7 +38,7 @@
             {@const v = pct(task.done, task.total)}
             <span class="prog mono" role="status">{task.state === 'verifying' ? '核对中…' : v === null ? '下载中…' : `${v}%`}</span>
           {:else}
-            <button class="btn sm" class:primary={!w} disabled={!!lock || (u.kind === 'library' && !!app.nativeLibraries?.l4n.pending)} title={lock || undefined} onclick={() => run(u)}>{w ? '让茶茶核对' : u.kind === 'library' && !app.nativeLibraries?.l4n.enabled ? '更新并启用…' : '更新…'}</button>
+            <button class="btn sm" class:primary={!w} disabled={!!lock || (u.kind === 'library' && !!app.nativeLibraries?.l4n.pending)} title={lock || undefined} onclick={() => run(u)}>{w ? '核对来源' : u.kind === 'library' && !app.nativeLibraries?.l4n.enabled ? '更新并启用…' : '更新…'}</button>
           {/if}
         </li>
       {/each}

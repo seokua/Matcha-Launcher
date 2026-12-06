@@ -2,7 +2,7 @@ import { call } from './bridge';
 import type { FavoriteCollection, FavoriteEdit, FavoriteReference } from '../types';
 import type { ConflictReviewSummary } from '../types';
 import type { LaunchConfiguration, LaunchMode, ModCreator, ModTask, ModSound, TrashEntry, WorkshopItem, WorkshopQuery, WorkshopPage, NativeLibrariesState, NativeLibraryPlan, NativeLibraryDownloadPlan, DllScreening, L4nPluginsState, L4nPluginPlan, PluginOverlayFields, IntakeResult, IntakeDetails, IntakeImportPlan } from '../types';
-import type { Category, CfgEntry, Conflict, DxvkRuntime, ExternalPlatform, GameInfo, Mod, ModMeta, PlatformChangePlan, PlatformLaunchPreview, PlatformOperation, PlatformPlan, PlatformPlugin, PlatformRelease, PlatformRuntime, Profile, Server, ServerLayout, SteamProfile } from '../types';
+import type { Category, Conflict, DxvkRuntime, GameInfo, Mod, ModMeta, PlatformPlugin, PlatformRuntime, Profile, Server, ServerLayout, SteamProfile } from '../types';
 
 export interface BrowserArchive { items: { name: string; size: number }[] }
 export interface ConflictFilePage { total: number; pageSize: number; files: { path: string; modIds: string[] }[] }
@@ -13,7 +13,6 @@ export type LocalModInput = { targetExists: boolean } & (({ kind: 'vpk' } & VpkP
 export interface DownloadSettings { maxConcurrent: number; speedLimit: number }
 export interface WorkshopPreviewResult { dataUrl: string | null; detailOnly?: boolean }
 export interface Snapshot {
-  externalPacks?: import('../types').ExternalPackRecord[];
   game: GameInfo;
   launch: LaunchConfiguration;
   installations: { root: string; build: string }[];
@@ -22,35 +21,39 @@ export interface Snapshot {
   plugins: PlatformPlugin[];
   availablePlugins?: PlatformPlugin[];
   nativeLibraries?: NativeLibrariesState;
-  /** L4N 子插件；旧服务缺省 */
+  /** L4N 子插件 */
   l4nPlugins?: L4nPluginsState;
   mods: Mod[]; categories: Category[]; profiles: Profile[]; activeProfileId: string;
-  conflicts: Conflict[]; servers: Server[]; cfg: CfgEntry[];
+  conflicts: Conflict[]; servers: Server[];
   conflictReviews?: Record<string, ConflictReviewSummary>;
   modState: { writable: boolean; addonListPath: string; missingByProfile?: Record<string, string[]> };
-  capabilities: { plugins: boolean; mods: boolean; servers: boolean; config: boolean; platforms?: boolean; platformManagement?: boolean; platformManagementVersion?: number };
-  /** 外部平台包（Skeeto 等）；旧服务缺省 */
-  platforms?: ExternalPlatform[];
+  capabilities: { plugins: boolean; mods: boolean; servers: boolean; config: boolean };
+  /** 外部平台包（Skeeto 等） */
   issues: { code: string; message: string }[];
   checkedAt: string;
-  /** 后端持久化标记；兼容旧服务时缺省并暂存在本机 */
+  /** 后端持久化标记 */
   modMeta?: Record<string, ModMeta>;
   favoriteCollections?: FavoriteCollection[];
   favoriteRefs?: Record<string, FavoriteReference>;
   tasks?: ModTask[];
   /** Matcha 回收站，按删除时间倒序 */
   trash?: TrashEntry[];
-  /** 后端持久化的服务器合集；兼容旧服务时暂存在本机 */
+  /** 后端持久化的服务器合集 */
   serverLayout?: ServerLayout;
 }
 export const api = {
+  dllSourceFetch: (url: string, type: 'github' | 'workshop') => call<{ sourceId: string; title: string; assets: { id: string; name: string; size: number | null }[] }>('dll-source-fetch', { url, type }),
+  dllSourcePreview: (sourceId: string, assetId: string) => call<{planId:string; target:string; asset:{name:string;size:number|null}}>('dll-source-download-preview', {sourceId, assetId}),
+  dllSourceDownload: (planId: string) => call<{ file: string; intake?: IntakeResult }>('dll-source-download', {planId}, true),
+
   loadSnapshot: () => call<Snapshot>('snapshot'),
-  /** 主页玩家卡片：本机最近登录的 Steam 账号；找不到账号时 profile 为 null（见 docs/steam-profile-handoff.md） */
+  gameStatus: () => call<{ root: string; running: boolean; pid: number | null; startedAt: string | null }>('game-status'),
+  /** 主页玩家卡片：本机最近登录的 Steam 账号；找不到账号时 profile 为 null（见 docs/platform/SERVERS.md） */
   steamProfile: () => call<{ profile: SteamProfile | null }>('steam-profile'),
   libraryPreview: (id: string, enabled: boolean) => call<NativeLibraryPlan>('library-preview', { id, enabled }),
   libraryApply: (planId: string) => call('library-apply', { planId }, true),
   libraryRecover: (id: string) => call('library-recover', { id }, true),
-  // L4N / DXVK 按需下载、DLL 模组更新、危险筛查：见 docs/dll-safety-updates-handoff.md
+  // L4N / DXVK 按需下载、DLL 模组更新、危险筛查：见 docs/platform/RELEASE_VERIFICATION.md
   libraryDownloadPreview: (id: 'l4n' | 'dxvk') => call<NativeLibraryDownloadPlan>('library-download-preview', { id }),
   /** 下载进度走 task_progress（kind platform-download，sourceId native:<id>），完成后发 objects_changed */
   libraryDownload: (planId: string) => call<{ taskId: string }>('library-download', { planId }, true),
@@ -65,9 +68,9 @@ export const api = {
   l4nPluginApply: (planId: string) => call<{ pluginId: string; enabled: boolean }>('l4n-plugin-apply', { planId }, true),
   l4nPluginRecover: () => call('l4n-plugin-recover', {}, true),
   pluginCover: (id: string, kind: 'module' | 'collection' | 'catalog', collectionId?: string) => call<{ dataUrl: string | null }>('plugin-cover', { id, kind, ...(collectionId ? { collectionId } : {}) }),
-  /** 详情页内容块引用的包内图片；路径须在 presentation 里声明过（见 docs/dll-page-handoff.md） */
+  /** 详情页内容块引用的包内图片；路径须在 presentation 里声明过（见 docs/platform/DLL_SPEC.md） */
   pluginAsset: (id: string, path: string) => call<{ dataUrl: string | null }>('plugin-asset', { id, path }),
-  /** 保存「编辑资料」：写入 Matcha 自己的补充资料，不改作者的包（见 docs/dll-source-handoff.md） */
+  /** 保存「编辑资料」：写入 Matcha 自己的补充资料，不改作者的包（见 docs/platform/DLL_SPEC.md） */
   pluginOverlaySave: (id: string, fields: PluginOverlayFields) => call<{ ok: true }>('plugin-overlay-save', { id, fields }),
   selectGame: (gameRoot: string) => call<Snapshot>('select-game', { gameRoot }),
   saveProfile: (profile: Profile) => call('save-profile', { profile }),
@@ -77,7 +80,7 @@ export const api = {
     call<{ removed: string[] }>('remove-missing-profile-mods', { id, gameRoot, modIds }, true),
   saveCategories: (categories: Category[], assignments: Record<string, string>) => call('save-categories', { categories, assignments }),
   renameMod: (gameRoot: string, mod: Pick<Mod, 'id' | 'title' | 'sourceTitle'>, name: string | null) =>
-    call<{ historyId: string | null; changeCount: number }>('rename-mod', {
+    call<{ changeCount: number }>('rename-mod', {
       gameRoot, id: mod.id, name, expected: { title: mod.title, sourceTitle: mod.sourceTitle ?? mod.title },
     }, true),
   previewMod: (file: string) => call<VpkPreview>('preview-mod', { file }),
@@ -88,7 +91,7 @@ export const api = {
   packModFolder: (input: Extract<LocalModInput, { kind: 'folder' }>, gameRoot: string, categoryId: string, favoriteId?:string) =>
     call<{ taskId: string }>('pack-mod-folder', { file: input.file, replaceExisting: input.targetExists, sourceStamp: input.sourceStamp, gameRoot, categoryId, favoriteId }, true),
   browserArchive: (id: string) => call<BrowserArchive>('browser-archive', { id }),
-  /** creators：前端从来源链找到的作者页，后端存进 Mod 的 origin.creators（docs/creator-source-handoff.md） */
+  /** creators：前端从来源链找到的作者页，后端存进 Mod 的 origin.creators（docs/platform/MODS.md） */
   browserImport: (id: string, selected?: string[], creators?: ModCreator[]) => call<{ imported: string[]; errors: string[] }>('browser-import', { id, selected, ...(creators?.length ? { creators } : {}) }, true),
   /** 返回 JPEG data URL，无图为 null */
   modThumbnail: (id: string) => call<{ dataUrl: string | null }>('mod-thumbnail', { id }),
@@ -102,8 +105,8 @@ export const api = {
   packFavoriteFolder:(id:string)=>call<{taskId:string}>('pack-favorite-folder',{id},true),
   previewRecycleFavorites:(ids:string[])=>call<{file:string;stamp:string;folder:boolean}[]>('preview-recycle-favorites',{ids}),
   recycleFavoriteFiles:(ids:string[],plan:{file:string;stamp:string;folder:boolean}[])=>call('recycle-favorite-files',{ids,plan},true),
-  previewBookmarks:(paths:string[],collectionId?:string,repairId?:string)=>call<{duplicates:{name:string;file:string;previous:string;incoming:string}[];expected:unknown}>('preview-bookmark-files',{paths,collectionId,repairId}),
-  bookmarkFiles:(paths:string[],collectionId?:string,expected?:unknown,repairId?:string)=>call<{ids:string[];count:number;skipped:string[]}>('bookmark-files',{paths,collectionId,expected,repairId},true),
+  previewBookmarks:(paths:string[],collectionId?:string)=>call<{duplicates:{name:string;file:string;previous:string;incoming:string}[];expected:unknown}>('preview-bookmark-files',{paths,collectionId}),
+  bookmarkFiles:(paths:string[],collectionId?:string,expected?:unknown)=>call<{ids:string[];count:number;skipped:string[]}>('bookmark-files',{paths,collectionId,expected},true),
   removeFavorites:(ids:string[])=>call<{count:number}>('remove-favorites',{ids}),
   trashFavorites:(ids:string[])=>call<{count:number;trashed:TrashEntry[]}>('trash-favorites',{ids}),
   importFavorite:(id:string,gameRoot:string)=>call<{id:string}>('import-favorite-copy',{id,gameRoot},true),
@@ -115,22 +118,6 @@ export const api = {
   /** 永久删除，不可恢复 */
   purgeTrash: (trashIds: string[] | 'all') => call<{ purged: string[] }>('purge-trash', { trashIds }, true),
   extractMod: (id: string, target?: string) => call<{ taskId: string }>('extract-mod', { id, target }, true),
-  /** 只读：外部平台适配描述里列出的说明文件，纯文本 */
-  platformDoc: (id: string, path: string) => call<{ text: string }>('platform-doc', { id, path }),
-  // ---------- 外部平台管理（docs/platform/SKEETO_EXPERIMENT.md 阶段 2）：先预览，再带 planId 确认执行 ----------
-  /** 只读 GitHub 发布元数据 */
-  platformCheckUpdate: (id: string) => call<PlatformRelease>('platform-check-update', { id }),
-  platformDownload: (id: string, version: string) => call<{ taskId: string }>('platform-download', { id, version }, true),
-  /** 需要先下载；未下载返回 platform_download_required */
-  platformPreviewInstall: (id: string, version: string) => call<PlatformChangePlan>('platform-preview-install', { id, version }),
-  platformPreviewOperation: (id: string, operation: Exclude<PlatformOperation, 'install'>, enabled?: boolean) =>
-    call<PlatformPlan>('platform-preview-operation', { id, operation, enabled }),
-  /** 执行预览过的计划 → 任务 */
-  platformExecute: (operation: PlatformOperation, id: string, planId: string, enabled?: boolean) =>
-    call<{ taskId: string }>(`platform-${operation}`, { id, planId, enabled }, true),
-  /** 有受管平台时返回本次启动的模块调整；required=false 时照旧启动 */
-  platformPreviewLaunch: (mode: LaunchMode, profileId: string, serverId?: string) =>
-    call<PlatformLaunchPreview>('platform-preview-launch', { mode, profileId, serverId }),
   revealPath: (path: string) =>call<{ status: 'opened' }>('reveal-path', { path }),
   modSounds: (id: string) => call<ModSound[]>('mod-sounds', { id }),
   modSound: (id: string, path: string) => call<{ mime: string; base64: string; durationMs?: number }>('mod-sound', { id, path }),
@@ -145,7 +132,7 @@ export const api = {
   taskList: () => call<ModTask[]>('task-list'),
   taskCancel: (taskId: string) => call<ModTask>('task-cancel', { taskId }),
   taskRetry: (taskId: string) => call<{ taskId: string }>('task-retry', { taskId }, true),
-  // ---------- 下载页（docs/downloads-handoff.md）：暂停保留进度、继续回到队尾从头传；删除只动记录，文件和 Mod 都留着 ----------
+  // ---------- 下载页（docs/platform/MODS.md）：暂停保留进度、继续回到队尾从头传；删除只动记录，文件和 Mod 都留着 ----------
   taskPause: (taskId: string) => call<ModTask>('task-pause', { taskId }),
   taskResume: (taskId: string) => call<ModTask>('task-resume', { taskId }),
   /** 只删 done / failed / canceled；按回执里的 removed 移除行 */
@@ -159,9 +146,9 @@ export const api = {
   restore: () => call('restore', {}, true),
   resumeRuntime: () => call('resume-runtime', {}, true),
   recover: () => call('recover', {}, true),
-  /** 目录或 ZIP；不是标准 SDK 包时抛 plugin_needs_agent / plugin_package_rejected，details 为 IntakeResult */
+  /** 目录或 ZIP；不是标准 SDK 包时抛 plugin_package_incomplete / plugin_package_rejected，details 为 IntakeResult */
   validatePlugin: (pluginDirectory: string) => call<{ manifest: PlatformPlugin; preparedDirectory?: string; intakeId?: string; candidateId?: string }>('validate-plugin', { pluginDirectory }),
-  // ---------- 本地包检查与导入（docs/dll-source-handoff.md）：只在 Matcha 数据目录暂存，作者文件和游戏目录不动 ----------
+  // ---------- 本地包检查与导入（docs/platform/DLL_SPEC.md）：只在 Matcha 数据目录暂存，作者文件和游戏目录不动 ----------
   pluginIntakeInspect: (file: string) => call<IntakeResult>('plugin-intake-inspect', { file }),
   pluginIntakeDetails: (intakeId: string) => call<IntakeDetails>('plugin-intake-details', { intakeId }),
   pluginIntakeImportPreview: (intakeId: string, candidateId: string) => call<IntakeImportPlan>('plugin-intake-import-preview', { intakeId, candidateId }),
@@ -169,17 +156,15 @@ export const api = {
   installPlugin: (pluginDirectory: string) => call('install-plugin', { pluginDirectory }, true),
   updatePlugin: (pluginDirectory: string) => call('update-plugin', { pluginDirectory }, true),
   previewPluginMaintenance: (pluginId:string, operation:'uninstall'|'rollback') => call<{
-    planId:string; gameRoot:string; name:string; version:string; targetVersion?:string; directory:string; files:string[]; backupDirectory?:string;
+    planId:string; gameRoot:string; name:string; version:string; targetVersion?:string; directory:string; files:{path:string;bytes:number}[]; backupDirectory?:string;
   }>('plugin-maintenance-preview',{pluginId,operation}),
-  applyPluginMaintenance: (planId:string) => call<{previousDirectory:string;metadataWarning?:{message:string}}>('plugin-maintenance-apply',{planId},true),
+  applyPluginMaintenance: (planId:string) => call<{backupDirectory:string;metadataWarning?:{message:string}}>('plugin-maintenance-apply',{planId},true),
   setPluginEnabled: (pluginId: string, enabled: boolean) => call('set-plugin-enabled', { pluginId, enabled }, true),
-  setRecordedDllEnabled: (id:string,enabled:boolean,gameRoot:string) => call<import('../types').ExternalPackRecord>('plugin-record-set-enabled',{id,enabled,gameRoot},true),
   invoke: (pid: number, pluginId: string, actionId: string, args: Record<string, unknown>, approved: boolean) => call('invoke', { pid, pluginId, actionId, args }, approved),
   /** 有受管外部平台时必须带 platformPlanId，返回 { taskId }；否则照旧返回 { status } */
-  launch: (profileId: string, mode: LaunchMode, platformPlanId?: string) =>
-    call<{ status: 'requested'; pid?: number } | { taskId: string }>('launch', { profileId, mode, platformPlanId }, true),
+  launch: (profileId: string, mode: LaunchMode) =>
+    call<{ status: 'requested'; pid?: number } | { taskId: string }>('launch', { profileId, mode }, true),
   stopGame: (gameRoot: string, pid: number, startedAt: string) => call<{ status: 'stopped' | 'exited' }>('stop-game', { gameRoot, pid, startedAt }, true),
   setLaunchMode: (mode: LaunchMode) => call<LaunchConfiguration>('set-launch-mode', { mode }),
   queryServers: (ids: string[]) => call<Server[]>('query-servers', { ids }),
-  writeCfg: (entries: CfgEntry[]) => call('write-cfg', { entries }),
 };

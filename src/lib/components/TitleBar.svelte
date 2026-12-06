@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appIcon } from '../resources';
   // 顶栏 = 标题栏 + 主导航（参考 PCL：导航直接放在标题栏里）。
   // 左：标志 + 一组导航胶囊；中间空白可拖动窗口；右：助手、设置、音效、窗口按钮。
   import { onMount } from 'svelte';
@@ -14,7 +15,6 @@
   import Download from '@lucide/svelte/icons/download';
   import Plug from '@lucide/svelte/icons/plug';
   import Server from '@lucide/svelte/icons/server';
-  import Sparkles from '@lucide/svelte/icons/sparkles';
   import Cog from '@lucide/svelte/icons/settings';
   import Toggle from './Toggle.svelte';
   import FriendServers from './FriendServers.svelte';
@@ -81,7 +81,7 @@
 <header class:photo={app.route === 'home' && !!theme.wallpaper} data-tauri-drag-region>
   <div class="side left" data-tauri-drag-region>
   <button bind:this={logo} class="logo" class:vpk-over={vpkOver} title={desktop ? 'Matcha · 主页\n拖入 VPK 解包，拖入素材文件夹打包' : 'Matcha · 主页'} aria-label="Matcha 主页" data-sfx="tab" onclick={() => (app.route = 'home')}>
-    <img src="/matcha.png" alt="" width="32" height="32" draggable="false" />
+    <img src={appIcon} alt="" width="32" height="32" draggable="false" />
   </button>
   <span class="word" data-tauri-drag-region>Matcha</span>
   {#if app.game?.running}
@@ -116,7 +116,6 @@
   <div class="side right" data-tauri-drag-region>
   <div class="tools">
     {#if app.ready && app.capabilities.servers}<FriendServers bind:open={app.friendsOpen} />{/if}
-    <button class="tb" class:on={app.agentOpen} title="茶茶（Ctrl+K）" aria-label="茶茶" data-sfx={app.agentOpen ? 'close' : 'open'} onclick={() => (app.agentOpen = !app.agentOpen)}><Sparkles size={15} /></button>
     <button class="tb" class:on={app.route === 'settings'} title="设置" aria-label="设置" data-sfx="tab" onclick={() => (app.route = 'settings')}><Cog size={15} /></button>
     <div class="sound">
       <button class="tb" aria-label="音效" title="音效" data-sfx={soundOpen ? 'close' : 'open'} onclick={(e) => { e.stopPropagation(); soundOpen = !soundOpen; }}>

@@ -105,7 +105,7 @@
 
   const pending = $derived(g.saving || (g.status === 'ready' && !g.effective));
   const fileState = $derived(
-    g.status === 'missing' ? '当前服务不支持写入游戏，草稿保存在启动器'
+    g.status === 'preview' ? '界面预览'
     : !commands.trim() ? '改动后写入 left4dead2/cfg/autoexec.cfg'
     : !cfg.enabled ? '这份 CFG 还没写进游戏'
     : !g.autoexecPath ? '选择游戏目录后写入'
@@ -184,7 +184,7 @@
       </div>
     {/if}
     <p class="file" title={g.autoexecPath || 'left4dead2/cfg/autoexec.cfg'}><FileCode size={13} />{fileState}
-      {#if g.status !== 'missing' && commands.trim() && !cfg.enabled}<button class="link" disabled={!g.loaded} onclick={() => { cfg.enabled = true; g.change(); }}>写入游戏</button>{/if}
+      {#if g.status !== 'preview' && commands.trim() && !cfg.enabled}<button class="link" disabled={!g.loaded} onclick={() => { cfg.enabled = true; g.change(); }}>写入游戏</button>{/if}
     </p>
   </div>
   <SavedGameSettings />

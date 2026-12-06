@@ -1,7 +1,6 @@
-// 存储位置与空间：下载与缓存放哪个盘、各部分占多少、清理。契约见 docs/storage-handoff.md。
-// 旧版本地服务没有这些命令时返回 unsupported_capability，界面显示「即将支持」。
+// 存储位置与空间：下载与缓存放哪个盘、各部分占多少、清理。契约见 docs/platform/MATCHA_DESKTOP.md。
 import { call, errorText } from './bridge';
-import { isMissingCommand, type Attempt } from './launcher';
+import type { Attempt } from './launcher';
 
 export interface Volume { root: string; label?: string; system: boolean; freeBytes: number; totalBytes: number }
 export type UsageId = 'library' | 'deployed' | 'trash' | 'downloads' | 'browser-cache' | 'components' | 'app-data';
@@ -30,7 +29,7 @@ export interface CleanPreview { items: { kind: CleanKind; label: string; bytes: 
 
 async function attempt<T>(command: string, params: Record<string, unknown> = {}, approved = false): Promise<Attempt<T>> {
   try { return { ok: true, value: await call<T>(command, params, approved) }; }
-  catch (e) { return { ok: false, missing: isMissingCommand(e), error: errorText(e).replace(/\s*\[[\w-]+\]$/, '') }; }
+  catch (e) { return { ok: false, error: errorText(e).replace(/\s*\[[\w-]+\]$/, '') }; }
 }
 
 export const storageApi = {

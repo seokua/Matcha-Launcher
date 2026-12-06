@@ -1,7 +1,23 @@
 [package]
-name = "flare"
-version = "1.0.3"
+name = "matcha"
+version = "0.1.2"
 edition = "2021"
+default-run = "matcha"
+description = "Matcha desktop launcher for Left 4 Dead 2"
+repository = "https://github.com/seokua/Matcha-Launcher"
+
+[profile.release]
+lto = "thin"
+codegen-units = 8
+strip = "symbols"
+
+[lib]
+name = "matcha_core"
+path = "src/core/mod.rs"
+
+[[bin]]
+name = "matcha"
+path = "src/main.rs"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
@@ -10,19 +26,38 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+fs2 = "0.4"
+bzip2 = "0.6"
+crc32fast = "1"
+sha2 = "0.10"
+md5 = "0.8"
+html-escape = "0.2"
+scraper = "0.26"
+libloading = "0.8"
+junction = "1"
+regex = "1"
+unicode-normalization = "0.1"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+encoding_rs = "0.8"
+base64 = "0.23"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "system-proxy"] }
+hickory-resolver = { version = "0.25", default-features = false, features = ["tokio"] }
 tauri = { version = "2", features = ["unstable", "protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2.8.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-serde_json = "1"
-tokio = { version = "1", features = ["sync", "time", "macros"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "rt", "net", "io-util"] }
 dunce = "1"
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2.5.4"
 winreg = "0.56"
-base64 = "0.23"
 mime = "0.3"
 percent-encoding = "2"
 webview2-com = "0.39.1"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

@@ -65,14 +65,13 @@ class Browser {
     if (!desktop) return Promise.reject(new Error('请在 Matcha 桌面版中点赞。'));
     return invoke<SteamVoteResult>('browser_call', { action: 'steam-vote', params: { workshopId } });
   }
-  /** 同上，给 B站视频点赞：只点赞，不投币、不收藏。见 docs/creator-source-handoff.md */
+  /** 同上，给 B站视频点赞：只点赞，不投币、不收藏。见 docs/platform/MODS.md */
   biliLike(bvid: string): Promise<SteamVoteResult> {
     if (!desktop) return Promise.reject(new Error('请在 Matcha 桌面版中点赞。'));
     return invoke<SteamVoteResult>('browser_call', { action: 'bili-like', params: { bvid } });
   }
-  private annotationsSupported = true;
   private async saveCreators(row: BrowserDownload) {
-    if (row.creators?.length || !this.annotationsSupported) return;
+    if (row.creators?.length) return;
     const creators = toModCreators(trail.creatorsOf(row));
     if (!creators.length) return;
     try {
@@ -80,8 +79,7 @@ class Browser {
       const current = this.downloads.find(d => d.id === row.id);
       if (current && saved.creators.length) current.creators = saved.creators;
     } catch (e) {
-      if (/浏览器操作无效/.test(errorText(e))) this.annotationsSupported = false;
-      else this.error = '作者页暂未写入下载记录：' + errorText(e);
+      this.error = '作者页暂未写入下载记录：' + errorText(e);
     }
   }
   async init() {
@@ -113,9 +111,10 @@ class Browser {
     if (e.type === 'page' && tab && tab.url !== START_URL && tryParseHttp(e.url)) {
       tabs.observe(e.id, e.url); this.loading[e.id] = e.loading; trail.visit(e.id, e.url);
     } else if (e.type === 'title' && tab && tab.url !== START_URL) { tabs.observe(e.id, tab.url, e.title); trail.title(e.id, tab.url, e.title); }
-    // 网页里点开的新窗口记下是从哪个标签来的；Steam 加速标签跳出 Steam 时没带 from，就算当前标签
+    // Preserve the tab that opened a new webpage in the source trail.
     else if (e.type === 'open') this.open(e.url, e.from ?? tabs.activeTab()?.id);
     else if (e.type === 'error') this.error = e.message;
+    else if (e.type === 'storage-reset') { const previous = tabs.getSnapshot(); tabs.set({ ...previous, tabs: previous.tabs.map(t => ({ ...t, nonce: t.nonce + 1 })) }); }
     else if (e.type === 'download') {
       const row = e.download as BrowserDownload;
       const index = this.downloads.findIndex(d => d.id === row.id);

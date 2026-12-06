@@ -2,7 +2,6 @@ import type { LaunchMode } from './types';
 
 /**
  * 桌面只提供两种发射方式。启动参数由后端定义，这里只管名字。
- * 旧配置里保存的 direct / development 显示为「L4N 平台启动」，迁移交给后端。
  */
 export const LAUNCH_MODES = [
   { id: 'modded', label: 'L4N 平台启动', detail: 'L4N 平台启动' },

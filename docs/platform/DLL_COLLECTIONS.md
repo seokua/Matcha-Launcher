@@ -39,7 +39,6 @@ Skeeto
 - 大合集：`{id,kind:"catalog"}`
 - 小合集：`{id,kind:"collection",collectionId:"skeeto.visuals"}`
 - 功能：`{id,kind:"module"}`
-- 旧单层合集：沿用 `{id,kind:"collection"}`
 
 文件读取保留路径逐级检查与图片格式校验。未声明的小合集 ID 返回 `collection_missing`。
 

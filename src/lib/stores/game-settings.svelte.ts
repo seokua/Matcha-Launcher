@@ -1,8 +1,8 @@
 // 启动项和 Matcha 管理的 CFG 草稿；接口契约见 docs/game-settings-backend.md。
-import { call, errorText } from '../api/bridge';
+import { call, desktop, errorText } from '../api/bridge';
 import type { LaunchMode } from '../types';
-import { baseLaunchArgv, buildLaunchArgv, setL4nLaunch, type LaunchPreferences } from '../../../backend/launch-argv.mjs';
-export type { DisplayMode } from '../../../backend/launch-argv.mjs';
+import { baseLaunchArgv, buildLaunchArgv, setL4nLaunch, type LaunchPreferences } from '../settings/launch-preview';
+export type { DisplayMode } from '../settings/launch-preview';
 
 export interface GameSettings extends LaunchPreferences {
   /** autoexec.cfg 里由 Matcha 管理的一段；values 为空串的项不写 */
@@ -21,14 +21,13 @@ const structuredCfg = (values: Record<string, string>) => Object.entries(values)
 
 const LOCAL = 'flare.game-settings.draft';
 const defaults = (): GameSettings => ({ display: { mode: 'default', width: null, height: null, refreshHz: null }, fpsMax: null, novid: true, console: false, lowViolence: false, consoleLog: false, highPriority: false, extraArgs: '', autoexec: { enabled: false, values: {}, extra: '' } });
-const missing = (e: unknown) => ['unsupported_capability', 'unknown_command'].includes((e as { code?: string })?.code ?? '');
 const readLocal = (): GameSettings => { try { const v = JSON.parse(localStorage.getItem(LOCAL) || 'null'); return v ? { ...defaults(), ...v, display: { ...defaults().display, ...v.display }, autoexec: { ...defaults().autoexec, ...v.autoexec } } : defaults(); } catch { return defaults(); } };
 
 class GameSettingsStore {
   value = $state<GameSettings>(defaults());
   effective = $state<Record<LaunchMode, string[]> | null>(null);
   autoexecPath = $state('');
-  status = $state<'idle' | 'loading' | 'ready' | 'missing' | 'error'>('idle');
+  status = $state<'idle' | 'loading' | 'ready' | 'preview' | 'error'>('idle');
   error = $state('');
   saving = $state(false);
   savedAt = $state(0);
@@ -40,6 +39,7 @@ class GameSettingsStore {
   private savedRevision = 0;
 
   async load() {
+    if (!desktop) { this.value = readLocal(); this.status = 'preview'; this.loaded = true; return; }
     if (this.loading) return this.loading;
     if (this.timer || this.pending) return;
     if (this.revision !== this.savedRevision) {
@@ -54,8 +54,7 @@ class GameSettingsStore {
         if (this.revision === revision) this.apply(reply);
         this.status = 'ready'; this.loaded = true;
       } catch (e) {
-        if (missing(e)) { if (this.revision === revision) this.value = readLocal(); this.status = 'missing'; this.loaded = true; }
-        else { this.status = 'error'; this.error = errorText(e); }
+        this.status = 'error'; this.error = errorText(e);
       }
     })();
     try { await this.loading; } finally { this.loading = null; }
@@ -91,7 +90,7 @@ class GameSettingsStore {
     if (this.loading) await this.loading;
     const snapshot = $state.snapshot(this.value) as GameSettings;
     const revision = this.revision;
-    if (this.status === 'missing' || this.status === 'idle') {
+    if (!desktop) {
       try { localStorage.setItem(LOCAL, JSON.stringify(snapshot)); } catch { /* 忽略 */ }
       this.savedAt = Date.now();
       this.savedRevision = revision;

@@ -16,7 +16,7 @@
     let live = true; url = null; missing = false;
     let job = cache.get(key);
     if (!job) {
-      // 封面走 plugin-cover（含 Agent 补的 @overlay/ 封面）；其余图片走 plugin-asset。文件缺失或未声明时显示占位。
+      // 封面走 plugin-cover（含 手动补充的 @overlay/ 封面）；其余图片走 plugin-asset。文件缺失或未声明时显示占位。
       job = (path === plugin.presentation?.cover ? api.pluginCover(plugin.id, 'module') : api.pluginAsset(plugin.id, path))
         .then(r => r.dataUrl).catch(() => null);
       cache.set(key, job);

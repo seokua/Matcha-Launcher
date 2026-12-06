@@ -1,11 +1,11 @@
-# Matcha Launcher 1.0.3
+# Matcha 0.1.2
 
-- **给 Mod 起个好记的名字。** 右键选择「修改显示名…」，或点详情标题旁的铅笔。新名和原名都能搜到，随时可以恢复原名。VPK 文件名和游戏内名称保持原样。
-- **一眼看出 GameMaps 哪些内容刚更新。** 地图和 Mod 的列表卡片会显示站点的「新」「更新」「已归档」和 Beta 标记。
-- **「冲突」筛选回到了 Mod 页。** 直接查看当前方案里还有资源冲突待处理的 Mod。
-- **识别迁移后的 Mod 目录。** 支持通过 Windows 目录链接搬到其他位置的 `addons` 和 `addons/workshop`。跨盘删除和同名替换仍需在资源管理器中处理。
-- **启动项和渲染状态更清楚。** 可手动填写 `-insecure`，界面会提示 VAC 联机限制。主页按本次启动参数显示渲染入口，区分原生 D3D9、游戏自带的旧版 DXVK 和自行安装的 DXVK。
+- Tauri 2 与 Rust 桌面版，保留游戏启动、Mod、服务器、工坊、GameMaps、B站、浏览器和 DLL 平台；移除 Node 后端、模型与助手。
+- 社区加速使用主／备用工坊 API、CDN IP 优选和独立 DNS，替换旧 Steam++ 组件。
+- 页面按需加载；后台只查询游戏进程，操作后、手动刷新和重新激活窗口时更新完整状态。工坊封面不再扫描 Mod 或共享 VPK。
+- 正式分发切换为中文 NSIS 单 EXE 安装包，包含全部应用资源，并自动检查 WebView2。
+- 默认字体使用完整字库 WOFF2，背景音乐使用 16 分钟双声道 Opus；正式程序启用 ThinLTO，减少包体。
 
-更新时先从系统托盘退出旧版，将 Windows x64 ZIP 完整解压到新文件夹，再运行 `Matcha.exe`。原有设置和启动方案会沿用。
+下载 `Matcha_0.1.2_x64-setup.exe`，运行安装程序后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
 
-[Mod 使用手册](MODS.md) · [服务器与好友](SERVERS.md)
+[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.2/docs/platform/MATCHA_DESKTOP.md)

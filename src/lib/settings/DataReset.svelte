@@ -1,6 +1,5 @@
 <script lang="ts">
   // 设置页「数据与重置」：数据放在哪、缓存占多大、界面偏好导出 / 导入 / 恢复默认。
-  // 目录和缓存来自后端（app-info、cache-status / cache-clear），没接上时显示「即将支持」。
   import { onMount } from 'svelte';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import FolderSearch from '@lucide/svelte/icons/folder-search';
@@ -13,7 +12,6 @@
   import { launcherApi, formatBytes, type CacheStatus } from '../api/launcher';
   import { appInfo, loadAppInfo } from '../stores/app-info.svelte';
   import { app } from '../stores/app.svelte';
-  import { agent } from '../agent';
   let { changeStorage }: { changeStorage: () => Promise<void> } = $props();
 
   // 界面偏好：都在 localStorage 里。书签、B站关键词是用户自己攒的，导出带上、恢复默认时保留。
@@ -22,20 +20,18 @@
   const EXPORT_KEYS = [...RESET_KEYS, 'flare.bili.filter', 'flare.browser.bookmarks'];
 
   let cache = $state<CacheStatus | null>(null);
-  let cacheMissing = $state(false);
   let cleaning = $state(false);
   let importer = $state<HTMLInputElement>();
 
   onMount(() => { void loadAppInfo(); void loadCache(); });
   async function loadCache() {
     const r = await launcherApi.cacheStatus();
-    if (r.ok) cache = r.value; else cacheMissing = r.missing || !desktop;
+    if (r.ok) cache = r.value; else app.toast(r.error);
   }
   const folders = $derived([
     appInfo.info?.dataDir ? { label: '设置和记录', path: appInfo.info.dataDir } : null,
     appInfo.info?.storageDir ? { label:'下载与缓存位置',path:appInfo.info.storageDir } : null,
     appInfo.info?.logsDir ? { label: '日志', path: appInfo.info.logsDir } : null,
-    appInfo.info?.piConfigDir || agent.configDir ? { label: '茶茶的配置', path: appInfo.info?.piConfigDir || agent.configDir! } : null,
   ].filter((f): f is { label: string; path: string } => !!f));
 
   async function clean() {
@@ -107,12 +103,10 @@
         {/if}
       </div>
     {/each}
-    {#if desktop && appInfo.missing}
-      <div class="line"><div class="lt"><b>数据目录与日志<span class="soon">即将支持</span></b></div></div>
-    {/if}
+    {#if appInfo.error}<p role="alert">{appInfo.error}</p>{/if}
     <div class="line">
-      <div class="lt"><b>缓存{#if cacheMissing && desktop}<span class="soon">即将支持</span>{/if}</b>
-        <span class="sub">{cache ? (cache.items.length ? `${formatBytes(cache.totalBytes)} · ${cache.items.map(i => i.label).join('、')}` : '没有可清理的缓存') : cacheMissing ? '封面、预览图和临时解包文件，清掉后用到时再下载' : '正在统计…'}</span></div>
+      <div class="lt"><b>缓存</b>
+        <span class="sub">{cache ? (cache.items.length ? `${formatBytes(cache.totalBytes)} · ${cache.items.map(i => i.label).join('、')}` : '没有可清理的缓存') : !desktop ? '封面、预览图和临时解包文件，清掉后用到时再下载' : '正在统计…'}</span></div>
       <button class="btn" disabled={!cache?.items.length || cleaning} onclick={clean}>{#if cleaning}<LoaderCircle size={14} class="spin" />{:else}<BrushCleaning size={14} />{/if}清理…</button>
     </div>
   </div>
@@ -128,9 +122,8 @@
       </div>
     </div>
     <div class="line">
-      <div class="lt"><b>恢复界面默认</b><span class="sub">保留游戏目录、Mod 方案和密钥</span></div>
+      <div class="lt"><b>恢复界面默认</b><span class="sub">保留游戏目录、Mod 方案和设置</span></div>
       <button class="btn" onclick={resetPrefs}><RotateCcw size={14} />恢复…</button>
     </div>
   </div>
-  {#if agent.sessionFile}<p class="hint">当前和茶茶的会话：<span class="path">{agent.sessionFile}</span></p>{/if}
 </section>

@@ -1,21 +1,15 @@
 <script lang="ts">
   // DLL 详情右栏的「安全检查」：四档徽标、一句话结论、发现清单、检查范围。
   // 静态检查证明不了一定安全，所以只说「未发现问题」，并写清规则版本和日期。
-  import Sparkles from '@lucide/svelte/icons/sparkles';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { app } from '../stores/app.svelte';
-  import { askAgent } from '../plugins/intake';
-  import { CATEGORY_TEXT, SEVERITY_TEXT, screeningLine, screeningPrompt, screeningScope, sortedFindings, trustTier } from '../plugins/safety';
+  import { CATEGORY_TEXT, SEVERITY_TEXT, screeningLine, screeningScope, sortedFindings, trustTier } from '../plugins/safety';
   import TrustBadge from './TrustBadge.svelte';
   import type { PlatformPlugin } from '../types';
   let { p, signature }: { p: PlatformPlugin; signature: string } = $props();
   const s = $derived(p.screening);
   const findings = $derived(s ? sortedFindings(s) : []);
   const lock = $derived(app.busy ? `正在${app.busy}` : '');
-  function explain() {
-    if (!s) return;
-    app.toast(askAgent(screeningPrompt(p, s)) === 'sent' ? '已交给茶茶，进度在右侧对话里' : '茶茶还没准备好，指令先放进对话框了');
-  }
 </script>
 
 <div class="card safety" aria-label="安全检查">
@@ -35,7 +29,6 @@
     {#if s.reputation}<p class="note">指纹信誉（{s.reputation.provider}）：{s.reputation.malicious ? `${s.reputation.total} 家里有 ${s.reputation.malicious} 家报毒` : `${s.reputation.total} 家都没报`}</p>{/if}
     <p class="note">{signature} · {screeningScope(s)}</p>
     <div class="acts">
-      <button class="btn sm" onclick={explain}><Sparkles size={12}/>让茶茶解释</button>
       <button class="btn sm ghost" disabled={!!lock} title={lock || '按最新规则再查一遍'} onclick={() => app.screenPlugin(p.id)}><RefreshCw size={12}/>重新检查</button>
     </div>
   {:else}

@@ -13,7 +13,7 @@
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import Check from '@lucide/svelte/icons/check';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-  import MapIcon from '@lucide/svelte/icons/map';
+
   import Eye from '@lucide/svelte/icons/eye';
   import Heart from '@lucide/svelte/icons/heart';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
@@ -23,7 +23,7 @@
   import GameMapsPicture from '../components/GameMapsPicture.svelte';
   import '../styles/discover.css';
   import { errorText } from '../api/bridge';
-  import { gmApi, gmBlocked, gmMissing, gmUrl, GM_FLAG_LABEL, GM_HOME, type GmDetail, type GmItem, type GmSection, type GmSort } from '../api/gamemaps';
+  import { gmApi, gmBlocked, gmUrl, GM_FLAG_LABEL, GM_HOME, type GmDetail, type GmItem, type GmSection, type GmSort } from '../api/gamemaps';
   import { app, mib } from '../stores/app.svelte';
   import { ratio } from '../stores/downloads.svelte';
   import { browser } from '../browser/browser.svelte';
@@ -40,7 +40,7 @@
   let search = $state(cache?.search ?? '');
   let query = $state<GmQuery>(cache?.query ?? { section: 'maps', category: '', sort: 'recent', page: 1, q: '' });
   let result = $state<GmPage | null>(cache?.result ?? null);
-  let loading = $state(false), error = $state(''), missing = $state(false), blocked = $state(false), fresh = $state(false);
+  let loading = $state(false), error = $state(''), blocked = $state(false), fresh = $state(false);
   let detail = $state<GmDetail | null>(null), detailLoading = $state(false), detailError = $state('');
   let scroller = $state<HTMLDivElement>();
   let seq = 0, dseq = 0;
@@ -51,8 +51,8 @@
     const id = ++seq;
     query = { ...query, ...change }; loading = true; error = ''; blocked = false; result = null;
     scroller?.scrollTo({ top: 0 });
-    try { const page = await gmApi.browse({ ...query }); if (id === seq) { result = page; fresh = true; missing = false; } }
-    catch (e) { if (id === seq) { missing = gmMissing(e); blocked = gmBlocked(e); error = errorText(e); } }
+    try { const page = await gmApi.browse({ ...query }); if (id === seq) { result = page; fresh = true; } }
+    catch (e) { if (id === seq) { blocked = gmBlocked(e); error = errorText(e); } }
     finally { if (id === seq) loading = false; }
   }
   function submit() {
@@ -66,7 +66,6 @@
   async function openDetail(target: GmItem | string) {
     const id = ++dseq;
     const gid = typeof target === 'string' ? target : target.id;
-    if (missing) { openPage(gmUrl(gid)); return; }
     detail = typeof target === 'string' ? null : { ...target, authors: target.author ? [{ name: target.author, role: 'Author' }] : [], description: target.summary ?? '', tags: [], screenshots: [], linked: [] };
     detailLoading = true; detailError = '';
     // 详情页没有 New / Updated 标记，沿用列表卡片上的。
@@ -89,7 +88,7 @@
     submitting.add(item.id);
     support.author(`gm:${item.id}`, item.author);
     try { await gmApi.download(item.id, item.title); sfx.play('download'); flyToDownloads(source); }
-    catch (e) { app.toast(gmMissing(e) ? 'GameMaps 下载需要后端提供 gamemaps-download，先在浏览器里下载' : errorText(e)); if (gmMissing(e)) openPage(gmUrl(item.id)); }
+    catch (e) { app.toast(errorText(e)); }
     finally { submitting.delete(item.id); }
   }
   async function downloadWorkshop(wid: string, source?: Element | null) {
@@ -221,13 +220,6 @@
       {#if loading}
         <p class="result-line" role="status"><span>正在读取 GameMaps…</span></p>
         <div class="grid" aria-hidden="true">{#each Array(8) as _, i (i)}<div class="card skeleton"><span class="art"></span><span class="line w80"></span><span class="line w40"></span></div>{/each}</div>
-      {:else if missing}
-        <div class="empty">
-          <span class="empty-ic"><MapIcon size={22} strokeWidth={1.5} /></span>
-          <h2>GameMaps 还没接上后端</h2>
-          <p>后端提供 <span class="mono">gamemaps-browse</span> 后，这里直接列出 GameMaps 上的 L4D2 地图和 Mod，一键下载进「新下载」。现在可以先在内置浏览器里逛，下载的文件会进「下载」页，可直接导入。</p>
-          <button class="btn" onclick={() => openPage(`${GM_HOME}/${query.section}`)}><ExternalLink size={14} />在浏览器打开 GameMaps</button>
-        </div>
       {:else if error}
         <div class="empty">
           <h2>{blocked ? 'GameMaps 暂时拦截了请求' : 'GameMaps 暂时连接不上'}</h2>

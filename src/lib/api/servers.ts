@@ -18,6 +18,6 @@ export const serverApi = {
   /** 整份覆盖保存合集布局；snapshot.serverLayout 原样返回 */
   saveLayout: (layout: ServerLayout, expected?: ServerLayout) => call<{ status: 'saved' }>('save-server-layout', { layout, ...(expected ? { expected } : {}) }),
   /** 有受管外部平台时必须带 platformPlanId，返回 { taskId } */
-  connect: (id: string, profileId: string, mode: LaunchMode, platformPlanId?: string) =>
-    call<{ status: 'requested'; pid?: number } | { taskId: string }>('connect-server', { id, profileId, mode, platformPlanId }, true),
+  connect: (id: string, profileId: string, mode: LaunchMode) =>
+    call<{ status: 'requested'; pid?: number }>('connect-server', { id, profileId, mode }, true),
 };

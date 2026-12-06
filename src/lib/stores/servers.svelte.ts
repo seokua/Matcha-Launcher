@@ -59,9 +59,7 @@ export class ServerStore {
       const state = await serverApi.state();
       this.acceptSnapshot(state.servers, state.serverLayout);
     } catch (e) {
-      if ((e as { code?: string }).code !== 'unsupported_capability') return this.ui.toast(errorText(e));
-      try { this.rows = await serverApi.list(); }
-      catch (error) { this.ui.toast(errorText(error)); }
+      this.ui.toast(errorText(e));
     }
   }
 
@@ -134,32 +132,14 @@ export class ServerStore {
     this.pruneLayout();
     return done;
   }
-  /** 改备注。后端还没有 update-server 时，移除后用同一地址重新添加，再恢复收藏和合集位置 */
-  async renameServer(id: string, label: string, inPlaceOnly = false) {
+  /** 改备注，保留服务器 ID、收藏和合集位置。 */
+  async renameServer(id: string, label: string) {
     const s = this.rows.find(x => x.id === id);
     const next = label.trim();
     if (!s || next === s.label || (!s.label && next === s.name)) return;
     if (next.length > 80) return this.ui.toast('备注最多 80 个字符');
-    try { this.rows = await serverApi.update(id, next, s.gamePort); return; }
-    catch (e) { if ((e as { code?: string }).code !== 'unsupported_capability') return this.ui.toast(errorText(e)); }
-    if (inPlaceOnly) return this.ui.toast('当前服务版本较旧，请升级后再清除备注。');
-    const layout = this.explicitLayout();
-    const port = s.gamePort === null ? '' : String(s.gamePort);
-    let list: Server[];
-    try {
-      list = await serverApi.remove(id);
-      const before = new Set(list.map(x => x.id));
-      try { list = await serverApi.add(s.addr, next, port); }
-      catch (e) { this.ui.toast(errorText(e)); list = await serverApi.add(s.addr, s.label, port); }
-      const fresh = list.find(x => !before.has(x.id))?.id;
-      if (!fresh) { this.rows = list; return; }
-      if (s.favorite) list = await serverApi.favorite(fresh, true);
-      const swap = (ids: string[]) => ids.map(x => (x === id ? fresh : x));
-      this.layout = { groups: layout.groups.map(g => ({ ...g, serverIds: swap(g.serverIds) })), loose: swap(layout.loose) };
-      this.persistLayout();
-      this.rows = list;
-      void this.refreshServers([fresh]);
-    } catch (e) { this.ui.toast(errorText(e)); void serverApi.list().then(rows => { this.rows = rows; }); }
+    try { this.rows = await serverApi.update(id, next, s.gamePort); }
+    catch (e) { this.ui.toast(errorText(e)); }
   }
 
   // ---------- 服务器合集 ----------

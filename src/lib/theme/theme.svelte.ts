@@ -5,6 +5,7 @@ import { Hct, MaterialDynamicColors, SchemeTonalSpot, SchemeVibrant, hexFromArgb
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { wallpaperStore, videoStore } from './wallpaper-store';
 import { initFont } from './font.svelte';
+import { staticResource } from '../resources';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type WindowLook = 'matcha-dark' | 'matcha-light' | 'wallpaper';
@@ -28,9 +29,9 @@ interface ThemePrefs {
 
 /** 内置外观预设：宣传片里那三张原创壁纸（promo-video/assets/gen 程序画的），配「随壁纸取色 + 深色」 */
 export const WALLPAPER_PRESETS = [
-  { id: 'matcha', name: '抹茶山林', file: '/wallpapers/matcha.jpg', thumb: '/wallpapers/matcha-thumb.jpg', mode: 'dark' },
-  { id: 'dusk', name: '黄昏小城', file: '/wallpapers/dusk.jpg', thumb: '/wallpapers/dusk-thumb.jpg', mode: 'dark' },
-  { id: 'night', name: '月夜都市', file: '/wallpapers/night.jpg', thumb: '/wallpapers/night-thumb.jpg', mode: 'dark' },
+  { id: 'matcha', name: '抹茶山林', file: staticResource('wallpapers/matcha.jpg'), thumb: staticResource('wallpapers/matcha-thumb.jpg'), mode: 'dark' },
+  { id: 'dusk', name: '黄昏小城', file: staticResource('wallpapers/dusk.jpg'), thumb: staticResource('wallpapers/dusk-thumb.jpg'), mode: 'dark' },
+  { id: 'night', name: '月夜都市', file: staticResource('wallpapers/night.jpg'), thumb: staticResource('wallpapers/night-thumb.jpg'), mode: 'dark' },
 ] as const satisfies readonly { id: string; name: string; file: string; thumb: string; mode: ThemeMode }[];
 export type WallpaperPresetId = (typeof WALLPAPER_PRESETS)[number]['id'];
 

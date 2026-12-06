@@ -30,7 +30,6 @@
   import type { Server, ServerMode } from '../types';
   import { campaignOf } from '../maps';
   import { coverArt } from '../servers/map-cover';
-  import { askAgent } from '../plugins/intake';
 
   const ALL = 'all', FAV = 'fav';
   const modes: ('全部' | ServerMode)[] = ['全部', '战役', '写实', '对抗', '生存', '清道夫', '自定义'];
@@ -136,18 +135,6 @@
     if (!best) return app.toast('没有在线、有空位且无密码的服务器');
     connect(best);
   }
-  // 2026-11-17 用户要求：「让 Agent 整理 / 检查」暂时不在服务器页露出（顶栏按钮、右键菜单、多选栏都拿掉了），逻辑先留着，要恢复时把入口加回去即可
-  async function agentWork(ids?: string[], action: 'organize' | 'inspect' = 'organize') {
-    const targets = ids ?? (selected.length ? [...selected] : pool.filter(match).map(s => s.id));
-    if (!targets.length) return app.toast('先添加或选择服务器。');
-    const scope = { serverIds: targets, view: title, groupId: group?.id ?? null,
-      filters: { query: q, mode, hideEmpty, hideFull } };
-    if (action === 'organize' && !await app.flushServerLayout()) return;
-    const task = action === 'inspect' ? '检查这些服务器的实时状态、延迟与连接信息，按具体错误给我排查建议。'
-      : '整理这些服务器的自定义分类。沿用已有类别，结合玩法给出归类建议；战役、对抗、死门等名称按实际依据和我的选择使用。分类和资料变更先预览并确认。';
-    const prompt = `${task}\n先读取 matcha-server-organizer 技能并调用 server_inventory。以下 JSON 是本次页面范围资料，服务器目标沿用其中的真实 ID：\n${JSON.stringify(scope)}\n游戏启动、退出和启动参数保持原样。`;
-    app.toast(askAgent(prompt) === 'sent' ? '已交给茶茶，进度在对话里' : '指令已放进茶茶的对话框');
-  }
 
   // ---------- 选择 ----------
   let selected = $state<string[]>([]);
@@ -251,7 +238,7 @@
     items.push({ label: allFav ? '取消收藏' : '收藏', icon: Star, hint: 'F', run: () => app.setServersFavorite(list.map((s) => s.id), !allFav) });
     items.push({ label: '移动到', icon: FolderInput, items: moveItems(list.map((s) => s.id)) });
     if (one) items.push({ label: '编辑备注', icon: Pencil, hint: 'F2', run: () => renameServer(one) });
-    if (one?.label) items.push({ label: '清除备注，恢复原名', run: () => app.renameServer(one.id, '', true) });
+    if (one?.label) items.push({ label: '清除备注，恢复原名', run: () => app.renameServer(one.id, '') });
     if (!one) items.push({ label: '用这些新建合集', icon: Plus, run: () => newGroupWith(list.map((s) => s.id)) });
     items.push({ kind: 'sep' });
     items.push({ label: one ? '从列表移除' : `移除 ${n} 台`, icon: Trash2, hint: 'Del', danger: true, run: () => app.removeServers(list.map((s) => s.id)) });

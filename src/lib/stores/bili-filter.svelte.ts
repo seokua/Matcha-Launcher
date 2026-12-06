@@ -1,5 +1,4 @@
 // B站信息流的过滤偏好：B站页的筛选条和设置页「B站过滤」共用，只存本机。
-import { splitKeywords } from '../bilibili-filter';
 
 const KEY = 'flare.bili.filter';
 
@@ -17,14 +16,13 @@ export interface BiliFilter {
 function load(): BiliFilter {
   const base: BiliFilter = { mode: 'mod', onlyRes: false, include: [], exclude: [] };
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || '{}') as Partial<BiliFilter> & { block?: string };
+    const raw = JSON.parse(localStorage.getItem(KEY) || '{}') as Partial<BiliFilter>;
     const words = (v: unknown) => (Array.isArray(v) ? v.filter((w): w is string => typeof w === 'string' && !!w.trim()) : []);
     return {
       mode: raw.mode === 'all' ? 'all' : 'mod',
       onlyRes: !!raw.onlyRes,
       include: words(raw.include),
-      // 旧版的「屏蔽词」是一整段文字，拆开并进 exclude（屏蔽词）
-      exclude: [...new Set([...words(raw.exclude), ...splitKeywords(raw.block ?? '')])],
+      exclude: words(raw.exclude),
     };
   } catch { return base; }
 }

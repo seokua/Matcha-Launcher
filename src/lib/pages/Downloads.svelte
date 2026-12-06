@@ -123,7 +123,7 @@
   let limitsOpen = $state(false);
   const MiB = 1048576;
   const limitLabel = $derived(downloads.limits ? `同时 ${downloads.limits.maxConcurrent} 个 · ${downloads.limits.speedLimit ? `${+(downloads.limits.speedLimit / MiB).toFixed(2)} MiB/s` : '不限速'}` : '下载设置');
-  $effect(() => { if (!downloads.limits && !downloads.limitsMissing) void downloads.loadLimits(); });
+  $effect(() => { if (!downloads.limits && !downloads.limitsError) void downloads.loadLimits(); });
   function popover(node: HTMLElement) {
     const outside = (e: PointerEvent) => { if (!node.contains(e.target as Node)) limitsOpen = false; };
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') limitsOpen = false; };
@@ -410,7 +410,6 @@
           {#if failed > 1}<button class="btn ghost" onclick={() => downloads.retryFailed()}><RotateCcw size={14} />重试失败的 {failed} 个</button>{/if}
           {#if canClear}<button class="btn ghost" title="结束的记录离开「当前」，在「历史」里还能找到" onclick={() => downloads.clearEnded()}>全部收进历史</button>{/if}
         {/if}
-        {#if !downloads.limitsMissing}
           <div class="lim-wrap" use:popover>
             <button class="btn ghost" class:on={limitsOpen} aria-expanded={limitsOpen} aria-haspopup="dialog" title="同时下载数和限速" onclick={() => (limitsOpen = !limitsOpen)}><Gauge size={14} /><span class="mono-num">{limitLabel}</span></button>
             {#if limitsOpen}
@@ -420,7 +419,6 @@
               </div>
             {/if}
           </div>
-        {/if}
         <button class="btn tonal" onclick={() => (app.route = 'workshop')}><Compass size={14} />去创意工坊</button>
       </div>
     </div>
@@ -474,7 +472,7 @@
       {:else}
         {#each months as g (g.key)}
           <section class="group">
-            <h2>{g.label}<span class="n mono">{g.total}</span>{#if g.key === 'none'}<small>旧版的网页下载没有记下时间</small>{/if}</h2>
+            <h2>{g.label}<span class="n mono">{g.total}</span></h2>
             <div class="rows">{#each g.rows as e (e.key)}<div class="slot" animate:flip={move} out:fade={{ duration: still ? 0 : 140 }}>{#if e.t}{@render task(e.t, true)}{:else if e.d}{@render web(e.d, true)}{/if}</div>{/each}</div>
           </section>
         {/each}

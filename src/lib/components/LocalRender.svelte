@@ -7,8 +7,7 @@
 </script>
 <script lang="ts">
   let { entries, details = false }: { entries?: RenderEntry[]; details?: boolean } = $props();
-  const label = (entry: RenderEntry) => entry.kind === 'legacy-matcha' ? '旧 Matcha 入口'
-    : entry.kind === 'unknown' ? '文件待识别'
+  const label = (entry: RenderEntry) => entry.kind === 'unknown' ? '文件待识别'
     : stockDxvk(entry) ? `游戏自带旧版 ${dxvkShort(entry.version!)}，需 -vulkan`
     : entry.version ?? 'DXVK · 版本待识别';
   const main = $derived(entries?.find(e => e.route === 'default'));

@@ -40,7 +40,7 @@
 </script>
 
 {#snippet saveState()}
-  {#if g.status === 'missing'}<span class="w" title="当前版本的本地服务还不能保存启动项，先存在这台电脑上">仅存在本机</span>
+  {#if g.status === 'preview'}<span class="w">界面预览</span>
   {:else if g.saving}<span class="saved"><LoaderCircle size={12} class="spin" />保存中</span>
   {:else if g.status !== 'error' && g.savedAt}<span class="saved"><Check size={12} />已保存</span>{/if}
 {/snippet}

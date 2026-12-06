@@ -1,3 +1,3 @@
-// Generated from manifest.json by scripts/generate-skeeto-features.mjs
+// Generated from manifest.json by scripts/native/generate-features.mjs
 #pragma once
 static constexpr char kFields[] = R"fields({"active":{"type":"boolean","default":true},"flashlight":{"type":"boolean","default":false},"look":{"type":"boolean","default":false},"weapon":{"type":"boolean","default":false},"person":{"type":"boolean","default":false},"bot-names":{"type":"boolean","default":false},"name-nick":{"type":"string","maxLength":23,"default":""},"name-rochelle":{"type":"string","maxLength":23,"default":""},"name-coach":{"type":"string","maxLength":23,"default":""},"name-ellis":{"type":"string","maxLength":23,"default":""},"name-bill":{"type":"string","maxLength":23,"default":""},"name-zoey":{"type":"string","maxLength":23,"default":""},"name-francis":{"type":"string","maxLength":23,"default":""},"name-louis":{"type":"string","maxLength":23,"default":""}})fields";

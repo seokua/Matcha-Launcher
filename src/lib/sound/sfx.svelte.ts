@@ -3,12 +3,13 @@
 
 import { UI_SAMPLES } from './manifest';
 import { checkMusicFile, homeMusicUrl, localMusic } from './home-music';
+import { staticResource } from '../resources';
 
-const SFX_BASE = `${import.meta.env.BASE_URL}sfx/`;
+const SFX_BASE = staticResource('sfx/');
 
 export type SfxName =
   | 'hover' | 'click' | 'tab' | 'toggleOn' | 'toggleOff' | 'open' | 'close'
-  | 'launch' | 'send' | 'reply' | 'approve' | 'deny' | 'error'
+  | 'launch' | 'error'
   | 'download' | 'done' | 'menuOn' | 'menuOff' | 'none';
 
 export type CuteSfx = 'pop' | 'blip' | 'boing' | 'aww' | 'sparkle' | 'squeak' | 'whimper' | 'yay' | 'dizzy';
@@ -75,7 +76,7 @@ class SoundEngine {
     if (this.ctx.state === 'suspended') void this.ctx.resume();
   }
 
-  /** 只有主窗口放背景音乐，助手独立窗口不放，免得两份叠在一起 */
+  /** 主窗口播放背景音乐。 */
   setMusicHost(on: boolean) {
     this.host = on;
     if (on) void this.prepareMusic();
@@ -352,22 +353,6 @@ class SoundEngine {
         // 收起：同样两声，往下走
         this.tone(t, 'sine', 784, 659, 0.12, 0.04);
         this.tone(t + 0.06, 'sine', 587, 523, 0.14, 0.03);
-        break;
-      case 'send':
-        this.burst(t, 0.18, 0.06, 'bandpass', 2000, 500, 1.2);
-        this.tone(t, 'sine', 700, 1050, 0.08, 0.04);
-        break;
-      case 'reply':
-        this.tone(t, 'sine', 880, 880, 0.35, 0.045);
-        this.tone(t + 0.09, 'sine', 1320, 1320, 0.45, 0.03);
-        break;
-      case 'approve':
-        this.tone(t, 'triangle', 660, 660, 0.08, 0.07);
-        this.tone(t + 0.08, 'triangle', 990, 990, 0.14, 0.06);
-        break;
-      case 'deny':
-        this.tone(t, 'triangle', 440, 440, 0.08, 0.07);
-        this.tone(t + 0.08, 'triangle', 330, 330, 0.16, 0.06);
         break;
       case 'error':
         this.tone(t, 'sawtooth', 150, 120, 0.18, 0.03);

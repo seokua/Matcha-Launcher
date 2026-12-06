@@ -3,7 +3,7 @@
   // 「先不用」记在本机，不再主动问；之后还能在运行环境条上点「下载」。
   import Check from '@lucide/svelte/icons/check';
   import Dot from '@lucide/svelte/icons/dot';
-  import Layers from '@lucide/svelte/icons/layers';
+
   import Boxes from '@lucide/svelte/icons/boxes';
   import { app } from '../stores/app.svelte';
   import { dismissOffer, needsDownload, nativeOffer, offerDismissed, sizeLabel } from '../plugins/native-offer';

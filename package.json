@@ -1,23 +1,21 @@
 {
-  "name": "matcha",
+  "name": "matcha-launcher",
   "private": true,
-  "version": "1.0.3",
+  "version": "0.1.2",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json",
-    "sfx:import": "node scripts/import-sfx.mjs",
-    "steam-friends:build": "node scripts/build-steam-friends.mjs",
-    "predesktop": "npm run steam-friends:build",
-    "predesktop:build": "npm run steam-friends:build",
-    "predesktop:build:beta": "npm run steam-friends:build",
-    "desktop": "tauri dev",
-    "audio:build": "node scripts/build-mod-audio.mjs",
-    "desktop:build": "node scripts/build-mod-audio.mjs --desktop && tauri build --no-bundle",
-    "desktop:build:beta": "node scripts/build-mod-audio.mjs --desktop && tauri build --no-bundle --config src-tauri/tauri.beta.conf.json",
-    "desktop:package": "npm run desktop:build && node scripts/package-desktop.mjs"
+    "dev": "bun --bun vite",
+    "build": "bun --bun vite build",
+    "preview": "bun --bun vite preview",
+    "check": "bun --bun svelte-check --tsconfig ./tsconfig.json",
+    "sfx:import": "bun scripts/import-sfx.mjs",
+    "desktop": "bun --bun tauri dev --config src-tauri/tauri.dev.conf.json",
+    "audio:build": "bun scripts/native/build.mjs",
+    "desktop:build": "bun scripts/native/build.mjs --desktop && bun scripts/prepare-desktop.mjs && bun --bun tauri build --bundles nsis -- --locked",
+    "desktop:package": "bun run desktop:build && bun scripts/package-desktop.mjs",
+    "rust:check": "bun scripts/check-rust.mjs",
+    "rust:test": "bun scripts/check-rust.mjs --test",
+    "desktop:smoke": "bun tests/desktop/smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.0",
@@ -37,5 +35,6 @@
     "svelte-check": "4.7.8",
     "typescript": "5.9.3",
     "vite": "8.3.8"
-  }
+  },
+  "packageManager": "bun@1.3.1"
 }

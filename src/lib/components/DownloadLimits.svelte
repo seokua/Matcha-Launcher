@@ -41,9 +41,7 @@
 </script>
 
 <div class="lim" class:compact>
-  {#if downloads.limitsMissing}
-    <p class="note">本地服务还不支持下载设置，更新 Matcha 后可用。</p>
-  {:else if downloads.limitsError}
+  {#if downloads.limitsError}
     <p class="note">读不到下载设置：{downloads.limitsError} <button class="link" onclick={() => void downloads.loadLimits()}>重试</button></p>
   {:else if !lim}
     <p class="note"><LoaderCircle size={12} class="spin" />读取中…</p>

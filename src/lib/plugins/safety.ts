@@ -1,4 +1,4 @@
-// 危险筛查的展示规则：四档徽标、发现分组、给茶茶的解释指令。
+// 危险筛查的展示规则：四档徽标、发现分组。
 // 措辞约定（2026-11-16 定）：不写「无病毒」，静态检查证明不了；写「未发现问题」，并带上检查日期和规则版本。
 import type { DllFinding, DllScreening, PlatformPlugin, TrustTier } from '../types';
 
@@ -40,11 +40,4 @@ export function screeningConfirm(s: DllScreening | undefined) {
   const fact = { label: '安全检查', value: `${TIER_TEXT[s.tier]} · ${screeningLine(s)}`, danger: s.tier === 'blocked' || s.findings.some(f => f.severity === 'review') };
   const rows = sortedFindings(s).filter(f => f.severity !== 'info').map(f => ({ k: `${SEVERITY_TEXT[f.severity]} · ${CATEGORY_TEXT[f.category]}`, v: f.title + (f.detail ? `（${f.detail}）` : '') }));
   return { fact, list: rows.length ? { title: `安全检查发现 · ${rows.length}`, rows } : null };
-}
-
-/** 让茶茶用大白话解释筛查结果 */
-export function screeningPrompt(p: Pick<PlatformPlugin, 'id' | 'name'>, s: DllScreening): string {
-  return `用大白话给我讲讲「${p.name}」（${p.id}）的危险筛查结果：结论是「${TIER_TEXT[s.tier]}」，规则 v${s.rulesVersion}。`
-    + `先用 dll_inventory 查这个模组，再结合作者说明，逐条说每项发现意味着什么、作者有没有给出合理用途、我该怎么决定。`
-    + `只是静态检查，不要说成「没有病毒」；拿不准的就说拿不准。不要改文件或开关。`;
 }

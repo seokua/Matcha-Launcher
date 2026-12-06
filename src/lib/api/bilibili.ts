@@ -14,8 +14,6 @@ export interface BiliVideo {
 export interface BiliPage { items: BiliVideo[]; page: number; totalPages: number; total: number }
 export interface BiliDetail extends BiliVideo { pinnedComment?: string }
 
-/** 兼容尚未提供命令的旧版后端 */
-export const biliMissing = (e: unknown) => ['unsupported_capability', 'unknown_command'].includes((e as { code?: string })?.code ?? '');
 /** 被 B站风控 */
 export const biliBlocked = (e: unknown) => (e as { code?: string })?.code === 'bilibili_blocked';
 

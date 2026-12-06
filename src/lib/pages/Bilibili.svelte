@@ -28,7 +28,7 @@
   import '../styles/discover.css';
   import { api } from '../api';
   import { errorText } from '../api/bridge';
-  import { biliApi, biliBlocked, biliMissing, cover, playCount, type BiliDetail } from '../api/bilibili';
+  import { biliApi, biliBlocked, cover, playCount, type BiliDetail } from '../api/bilibili';
   import { extractLinks, isDisk, linkBadges, linkSegments as segments, looksLikeBili, type FoundLink } from '../bilibili-links';
   import { score, compileKeywords, dayGroup, type Scored } from '../bilibili-filter';
   import { biliFilter } from '../stores/bili-filter.svelte';
@@ -57,7 +57,7 @@
   let feed = $state<BiliVideo[]>(cache?.feed ?? []);
   let totalPages = $state(cache?.totalPages ?? 0), total = $state(cache?.total ?? 0);
   let loaded = $state(!!cache);
-  let loading = $state(false), loadingMore = $state(false), error = $state(''), moreError = $state(''), missing = $state(false), blocked = $state(false), fresh = $state(false);
+  let loading = $state(false), loadingMore = $state(false), error = $state(''), moreError = $state(''), blocked = $state(false), fresh = $state(false);
   let detail = $state<BiliDetail | null>(null), detailLoading = $state(false), detailError = $state('');
   let scroller = $state<HTMLDivElement>();
   let seq = 0, dseq = 0;
@@ -101,8 +101,8 @@
     query = { ...query, ...change, order: 'pubdate', page: 1 };
     loading = true; error = ''; moreError = ''; blocked = false; feed = []; totalPages = 0; showHidden = false;
     scroller?.scrollTo({ top: 0 });
-    try { const p = await biliApi.search({ ...query }); if (id === seq) { feed = p.items; totalPages = p.totalPages; total = p.total; fresh = true; missing = false; loaded = true; } }
-    catch (e) { if (id === seq) { missing = biliMissing(e); blocked = biliBlocked(e); error = errorText(e); } }
+    try { const p = await biliApi.search({ ...query }); if (id === seq) { feed = p.items; totalPages = p.totalPages; total = p.total; fresh = true; loaded = true; } }
+    catch (e) { if (id === seq) { blocked = biliBlocked(e); error = errorText(e); } }
     finally { if (id === seq) loading = false; }
   }
   /** 下一页接在后面；后端自带限频，这里串行 */
@@ -146,12 +146,11 @@
 
   async function openDetail(target: BiliVideo | string) {
     const id = ++dseq;
-    if (missing && typeof target === 'string') { openPage(target.startsWith('http') ? target : `https://www.bilibili.com/video/${target}`); return; }
     detail = typeof target === 'string' ? null : { ...target };
     detailLoading = true; detailError = '';
     // 简介里的链接登记下来：之后在内置浏览器里粘贴打开的网盘、爱发电，下载时能对上这个视频
     try { const d = await biliApi.detail(typeof target === 'string' ? target : target.bvid); registerVideo(d); if (id === dseq) detail = d; }
-    catch (e) { if (id === dseq) { detailError = errorText(e); if (!detail && biliMissing(e)) { missing = true; } } }
+    catch (e) { if (id === dseq) { detailError = errorText(e); } }
     finally { if (id === dseq) detailLoading = false; }
   }
   function back() { dseq++; detail = null; detailLoading = false; detailError = ''; }
@@ -353,13 +352,6 @@
       {#if loading}
         <p class="result-line" role="status"><span>正在读取「{query.keyword}」的最新视频…</span></p>
         <div class="grid" aria-hidden="true">{#each Array(8) as _, i (i)}<div class="card skeleton"><span class="art"></span><span class="line w80"></span><span class="line w40"></span></div>{/each}</div>
-      {:else if missing}
-        <div class="empty">
-          <span class="empty-ic"><Tv size={22} strokeWidth={1.5} /></span>
-          <h2>B站搜索还没接上后端</h2>
-          <p>后端提供 <span class="mono">bilibili-search</span> 后，这里会按发布时间列出新的 Mod 视频，并自动识别简介里的创意工坊、网盘链接。现在可以先在内置浏览器里搜。</p>
-          <button class="btn" onclick={searchInBrowser}><ExternalLink size={14} />在浏览器里搜「{keyword()}」</button>
-        </div>
       {:else if error}
         <div class="empty">
           <h2>{blocked ? 'B站暂时拦截了请求' : 'B站暂时连接不上'}</h2>
@@ -468,7 +460,6 @@
 
   .btn:disabled { opacity: .4; cursor: default; pointer-events: none; }
   .empty { display: flex; align-items: center; flex-direction: column; justify-content: center; min-height: 300px; padding: 40px 20px; text-align: center; color: var(--fg-3); }
-  .empty-ic { display: grid; place-items: center; width: 52px; height: 52px; border: 1px solid var(--line-strong); border-radius: 50%; color: var(--fg-2); }
   .empty h2 { font-size: 15px; font-weight: 500; margin: 16px 0 6px; color: var(--fg); }
   .empty p { margin: 0 0 20px; max-width: 460px; font-size: 13px; line-height: 1.7; }
   .empty-acts { display: flex; gap: 6px; }

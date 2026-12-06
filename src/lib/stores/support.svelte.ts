@@ -187,9 +187,7 @@ class Support {
       app.toast(`没能直接点上赞${r.message ? `：${r.message}` : ''}。已打开${page}，在页面上点就好`, undefined, 6000);
     } catch (e) {
       const text = errorText(e);
-      // 旧版桌面壳不认识这个操作：以后都直接打开页面，不再提示
-      if (/浏览器操作无效/.test(text)) this.oneClick[source] = false;
-      else app.toast(`没能直接点上赞：${text}。已打开${page}，在页面上点就好`, undefined, 6000);
+      app.toast(`没能直接点上赞：${text}。已打开${page}，在页面上点就好`, undefined, 6000);
     }
     return 'open';
   }

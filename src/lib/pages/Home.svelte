@@ -61,9 +61,9 @@
   ] as const;
 
   // 玩家卡片的状态
-  const dll = $derived(enabledDllMods(mode === 'clean', app.runtime, app.plugins, app.l4nPlugins, app.externalPacks, app.platforms));
+  const dll = $derived(enabledDllMods(mode === 'clean', app.runtime, app.plugins, app.l4nPlugins));
   const dllHint = $derived(mode === 'clean' ? '纯净对抗：本模式不启用 DLL 模组' :
-    `当前模式：Matcha 模组 ${dll.matcha} · L4N 子插件 ${dll.children} · 外来平台 ${dll.registered}`);
+    `当前模式：Matcha 模组 ${dll.matcha} · L4N 子插件 ${dll.children}`);
   const runtime = $derived(app.runtime.connected ? '已连接' : app.runtime.installed ? '已部署' : '未部署（可选）');
   const runtimeOk = $derived(app.runtime.connected || app.runtime.installed);
   const l4nOk = $derived(!!app.nativeLibraries?.l4n.enabled);
@@ -86,7 +86,6 @@
     steam.profile && (steam.status === 'ready' || steam.status === 'loading')
       ? steam.profile.online === undefined ? 'Steam 账号' : steam.profile.online ? 'Steam · 已登录' : 'Steam · 未登录此账号'
       : steam.status === 'none' ? '登录 Steam 后会显示头像和昵称'
-      : steam.status === 'missing' ? '头像和昵称待接入'
       : steam.status === 'error' ? '点头像重试'
       : '',
   );

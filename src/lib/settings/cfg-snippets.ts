@@ -1,4 +1,4 @@
-import { assignments, replaceAssignment, appendSection as append } from '../../../backend/cfg-text.mjs';
+import { assignments, replaceAssignment, appendSection as append } from './cfg-editor';
 
 export interface CfgSnippet { label: string; title: string; lines: string[] }
 
@@ -25,7 +25,7 @@ export const snippetGroups: { label: string; items: CfgSnippet[] }[] = [
   ] },
 ];
 
-// 直接赋值的读写和茶茶的 game_settings_update 共用 backend/cfg-text.mjs，规则只有一份。
+// CFG 片段由游戏设置服务校验后写入。
 
 /**
  * 直接改一组设置：已有的命令就地改值，缺的命令按界面上显示的值一起补到末尾，

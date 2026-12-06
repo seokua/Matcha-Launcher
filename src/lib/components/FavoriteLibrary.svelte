@@ -28,7 +28,6 @@
   import type {MenuItem,MenuState} from './menu';
   import FavoriteCollectionDialog from './FavoriteCollectionDialog.svelte';
   import {player} from '../stores/player.svelte';
-  import FavoriteRepair from './FavoriteRepair.svelte';
   import SoundList from './SoundList.svelte';
   import FavoriteApplyDialog from './FavoriteApplyDialog.svelte';
   import FileDropCue from './FileDropCue.svelte';
@@ -49,7 +48,7 @@
   const entries=$derived(app.favoriteEntries);
   const scope=$derived(group ? entries.filter(m=>group.modIds.includes(m.id)) : entries);
   const query=$derived(q.trim().toLowerCase());
-  const rows=$derived(scope.filter(m=>!query || [m.title,m.file,m.author,'sourceTitle' in m ? m.sourceTitle : ''].some(v=>v?.toLowerCase().includes(query)))
+  const rows=$derived(scope.filter(m=>!query || [m.title,m.file,m.author].some(v=>v?.toLowerCase().includes(query)))
     .sort((a,b)=>sort==='size'?b.sizeMB-a.sizeMB:sort==='updated'?b.updatedAt.localeCompare(a.updatedAt):a.title.localeCompare(b.title,'zh')));
   const shelves=$derived(app.favoriteCollections.filter(c=>!query||c.name.toLowerCase().includes(query)).map(c=>({c,members:entries.filter(m=>c.modIds.includes(m.id))})));
 
@@ -117,7 +116,7 @@
   $effect(()=>()=>{sortStop();clearTimeout(settleTimer);});
   const detail=$derived(scope.find(m=>m.id===detailId));
   const live=$derived(detail && app.favoriteMod(detail.id));
-  const sound=$derived(detail?.soundCount && !('missingSource' in detail && detail.missingSource) ? {id:'fav-asset:'+detail.id,updatedAt:detail.updatedAt}:undefined);
+  const sound=$derived(detail?.soundCount ? {id:'fav-asset:'+detail.id,updatedAt:detail.updatedAt}:undefined);
   const disk=(m:FavoriteEntry)=>'referenceKind' in m?m.ownedPath:m.absolutePath;
   const dropGroup=$derived(over==='fav' ? undefined : over?.startsWith('g:') ? app.favoriteCollections.find(c=>c.id===over.slice(2)) : group);
   const labels=(id:string)=>app.favoriteCollections.filter(c=>c.modIds.includes(id)).map(c=>c.name);
@@ -196,9 +195,8 @@
     const ids=selected.includes(m.id)?[...selected]:[m.id], one=ids.length===1;
     const folders=ids.filter(id=>app.favoriteRefs[id]?.referenceKind==='folder');
     const vpks=ids.filter(id=>!folders.includes(id));
-    const gone=ids.some(id=>app.favoriteRefs[id]?.missingSource);
     const busy=app.busy?'请等待当前操作完成':false;
-    const testBlock=busy||(!app.game.installed?'请先选择游戏目录':gone?'请在详情里重新定位原文件':ids.some(id=>app.favoriteMod(id)?.error||app.favoriteMod(id)?.kind==='platform-package')?'请选择可用于实测的 Mod':false);
+    const testBlock=busy||(!app.game.installed?'请先选择游戏目录':ids.some(id=>app.favoriteMod(id)?.error||app.favoriteMod(id)?.kind==='platform-package')?'请选择可用于实测的 Mod':false);
     return [...(one?[{label:'查看详情',icon:PanelRight,hint:'Enter',run:()=>detailId=m.id}]:[]),
       {label:'快速实测',icon:Play,disabled:testBlock,run:()=>testEntries(ids)},
       {label:'取消收藏',icon:Star,hint:'F',run:()=>unstar(ids)},
@@ -206,10 +204,10 @@
       {label:'加入方案…',icon:ListChecks,run:()=>applyIds=ids},
       {label:'移到合集',icon:Folder,items:moveOptions(ids)},
       {kind:'sep'},
-      ...(vpks.length?[{label:'解包到桌面',icon:PackageOpen,disabled:busy||(gone?'请先定位原文件':false),run:()=>exportEntries(vpks,false)} satisfies MenuItem]:[]),
+      ...(vpks.length?[{label:'解包到桌面',icon:PackageOpen,disabled:busy,run:()=>exportEntries(vpks,false)} satisfies MenuItem]:[]),
       ...(folders.length?[{label:'打包 VPK 到桌面',icon:PackagePlus,disabled:busy,run:()=>exportEntries(folders,true)} satisfies MenuItem]:[]),
       ...(one&&disk(m)?[{label:'在资源管理器中显示',icon:FolderSearch,run:()=>app.reveal(disk(m)!)}]:[]),
-      ...(desktop?[{label:'复制 VPK 文件',icon:Copy,hint:'Ctrl+C',disabled:gone?'请先定位原文件':false,run:()=>app.copyModFiles(ids,true)} satisfies MenuItem]:[]),
+      ...(desktop?[{label:'复制 VPK 文件',icon:Copy,hint:'Ctrl+C',run:()=>app.copyModFiles(ids,true)} satisfies MenuItem]:[]),
       {label:'复制完整路径',icon:Copy,run:async()=>{try{await navigator.clipboard.writeText(ids.map(id=>{const entry=entries.find(v=>v.id===id);return entry&&disk(entry);}).filter(Boolean).join('\n'));app.toast('已复制完整路径');}catch{app.toast('复制失败');}}},
       {kind:'sep'},{label:'移到回收站',icon:Trash,hint:'Del',shortcut:'Delete',disabled:busy,run:()=>deleteEntries(ids)}];
   }
@@ -323,8 +321,7 @@
     </div>
     {#if sound}<SoundList mod={sound}/>{/if}
     <span class="field-name">所在合集</span><button class="assign" onclick={e=>options(e,favoriteMenu([detail!.id],create),true)}><Folder size={14}/>{labels(detail.id).join('、')||'加入合集'}<ChevronRight size={13}/></button>
-    {#if 'missingSource' in detail && detail.missingSource}<p>原文件已缺失。可重新定位文件，或将这条收藏记录移到回收站。</p><FavoriteRepair id={detail.id}/>
-    {:else if disk(detail)}<span class="field-name">收藏副本</span><button class="btn ghost" onclick={()=>app.reveal(disk(detail!)!)}><FolderSearch size={14}/>在资源管理器中显示</button>{/if}
+    {#if disk(detail)}<span class="field-name">收藏副本</span><button class="btn ghost" onclick={()=>app.reveal(disk(detail!)!)}><FolderSearch size={14}/>在资源管理器中显示</button>{/if}
     {#if detail.absolutePath}<span class="field-name">原位置</span><span class="path">{detail.absolutePath}</span>
       {#if detail.id.startsWith('favorite-file:') && 'ownedPath' in detail && detail.ownedPath && !detail.library}
         <button class="btn ghost" onclick={()=>recycleOriginal(detail!.id)}>回收外部原件…</button>
@@ -341,7 +338,7 @@
   {#if dropping!==null}<FileDropCue favorite title={!desktop?'松开后粘贴本机路径':dropGroup?'收藏到「'+dropGroup.name+'」':'松开以收藏'} detail="VPK 和素材文件夹均保留独立副本"/>{/if}
   {#key menu}{#if menu}<Menu items={menu.items} x={menu.x} y={menu.y} onclose={()=>menu=null}/>{/if}{/key}
   {#if sheet}<FavoriteCollectionDialog {...sheet} onclose={()=>sheet=null} onsaved={id=>{sheet=null;open(id);}}/>{/if}
-  {#if applyIds}<FavoriteApplyDialog ids={applyIds} onremove={id=>deleteEntries([id])} onclose={()=>applyIds=null}/>{/if}
+  {#if applyIds}<FavoriteApplyDialog ids={applyIds} onclose={()=>applyIds=null}/>{/if}
 </section>
 
 <style>

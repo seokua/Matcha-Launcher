@@ -4,7 +4,7 @@
 @font-face {
   font-family: 'Matcha Maiyuan';
   src: local('荆南麦圆体'), local('Kingnam Maiyuan'), local('KingnamMaiyuan'), local('KN Maiyuan'),
-       url('/fonts/maiyuan/KNMaiyuan-Regular.ttf') format('truetype');
+       url('/fonts/maiyuan/KNMaiyuan-Regular.woff2') format('woff2');
   font-style: normal;
   font-weight: 400;
   font-display: swap;

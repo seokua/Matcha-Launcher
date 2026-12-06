@@ -1,6 +1,5 @@
 <script lang="ts">
-  // 设置页「存储」：下载与缓存放哪个盘、各部分占多少、逐项清理。契约见 docs/storage-handoff.md。
-  // 后端没接上时：位置一行显示「即将支持」，回收站仍用 snapshot 里的真实大小，并能清空。
+  // 设置页「存储」：下载与缓存放哪个盘、各部分占多少、逐项清理。契约见 docs/platform/MATCHA_DESKTOP.md。
   import { onMount } from 'svelte';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import FolderSearch from '@lucide/svelte/icons/folder-search';
@@ -19,7 +18,6 @@
   import { app } from '../stores/app.svelte';
 
   let status = $state<StorageStatus | null>(null);
-  let missing = $state(false);
   let loadError = $state('');
   let loading = $state(false);
   let working = $state('');
@@ -28,8 +26,8 @@
     loading = true;
     const r = await storageApi.get();
     loading = false;
-    if (r.ok) { if(appInfo.info)appInfo.info.storageDir=r.value.location.displayPath ?? r.value.location.path;status = r.value; missing = false; loadError = ''; }
-    else { missing = r.missing || !desktop; loadError = r.missing ? '' : r.error; }
+    if (r.ok) { if(appInfo.info)appInfo.info.storageDir=r.value.location.displayPath ?? r.value.location.path;status = r.value; loadError = ''; }
+    else loadError = r.error;
   }
   onMount(() => {
     void loadAppInfo(); void load();
@@ -63,14 +61,14 @@
         ...(same ? [{ label: '从', value: status.location.pendingPath ?? '旧位置' }] : [{ label: '从', value: status.location.path }]),
         { label: '到', value: path },
         { label: '要搬', value: formatBytes(same ? status.location.pendingBytes ?? 0 : movable) },
-        { label: '注意', value: '搬的时候不能下载；内置浏览器的缓存下次打开 Matcha 时生效。设置、方案和茶茶的配置不动' },
+        { label: '注意', value: '搬的时候不能下载；内置浏览器的缓存下次打开 Matcha 时生效。设置、方案不动' },
       ],
     });
     if (!ok) return;
     working = 'move';
     const r = await storageApi.move(path);
     working = '';
-    if (!r.ok) { app.toast(r.missing ? '当前版本还不能更换位置' : r.error); return; }
+    if (!r.ok) { app.toast(r.error); return; }
     await load();
   }
   export async function browse() {
@@ -89,7 +87,7 @@
     downloads: { label: '网页和 GameMaps 下载', detail: '下载下来的压缩包和文件', color: 'var(--md-tertiary)' },
     'browser-cache': { label: '内置浏览器缓存', detail: '网页的图片和脚本，清掉不会退出登录', color: 'var(--md-secondary)' },
     components: { label: '组件与模组缓存', detail: 'L4N、DXVK 和 DLL 模组的下载包', color: 'color-mix(in srgb, var(--md-secondary) 50%, var(--md-surface))' },
-    'app-data': { label: '设置与记录', detail: '方案、任务记录、日志和茶茶的配置，很小，留在 C 盘', color: 'var(--md-outline)' },
+    'app-data': { label: '设置与记录', detail: '方案、任务记录、日志，很小，留在 C 盘', color: 'var(--md-outline)' },
   };
   const ORDER: UsageId[] = ['library', 'deployed', 'downloads', 'trash', 'browser-cache', 'components', 'app-data'];
   const WHERE = { game: '游戏盘', storage: '下载位置', appdata: 'C 盘' } as const;
@@ -115,7 +113,7 @@
     if (busy) return;
     working = kind;
     const p = await storageApi.cleanPreview([kind]);
-    if (!p.ok) { working = ''; app.toast(p.missing ? '当前版本还不能在这里清理' : p.error); return; }
+    if (!p.ok) { working = ''; app.toast(p.error); return; }
     if (!p.value.totalBytes) { working = ''; app.toast('没有可以清理的内容'); return; }
     const ok = await app.confirm(title, '', kind === 'relink-deployed' ? '改成硬链接' : '清理', {
       lists: [{ title: `${kind === 'relink-deployed' ? '可以省下' : '将清理'} · ${formatBytes(p.value.totalBytes)}`, rows: p.value.items.map(i => ({ k: i.label, v: `${i.files} 个文件 · ${formatBytes(i.bytes)}` })) }],
@@ -132,7 +130,7 @@
   }
   async function setArchives(on: boolean) {
     const r = await storageApi.set({ deleteArchivesAfterImport: on });
-    if (r.ok) status = r.value; else app.toast(r.missing ? '当前版本还不能修改这个开关' : r.error);
+    if (r.ok) status = r.value; else app.toast(r.error);
   }
   const ago = $derived(status ? new Date(status.scannedAt).toLocaleTimeString().slice(0, 5) : '');
 </script>
@@ -187,14 +185,6 @@
       </div>
     {:else if loadError}
       <div class="line"><div class="lt"><b>下载与缓存位置</b><span class="sub">{loadError}</span></div><button class="btn" onclick={load}>重试</button></div>
-    {:else if missing}
-      <div class="line">
-        <div class="lt"><b>下载与缓存位置<span class="soon">即将支持</span></b>
-          <span class="sub">网页下载、GameMaps 和浏览器缓存使用数据目录。</span>
-          {#if appInfo.info?.dataDir}<span class="path" title={appInfo.info.dataDir}>{appInfo.info.dataDir}</span>{/if}
-        </div>
-        {#if appInfo.info?.dataDir}<button class="icon-btn" title="打开" aria-label="打开数据目录" onclick={() => app.reveal(appInfo.info!.dataDir)}><FolderOpen size={15} /></button>{/if}
-      </div>
     {:else}
       <div class="line"><div class="lt"><b>下载与缓存位置</b><span class="sub"><LoaderCircle size={12} class="spin" /> 正在统计…</span></div></div>
     {/if}
@@ -231,9 +221,6 @@
         </div>
       </div>
     {/each}
-    {#if missing}
-      <p class="note">当前仅统计回收站。</p>
-    {/if}
   </div>
   {#if status}
     <p class="hint">{ago} 统计<button class="link" disabled={loading} onclick={load}>{#if loading}<LoaderCircle size={12} class="spin" />{:else}<RefreshCw size={12} />{/if}重新统计</button></p>

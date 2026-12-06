@@ -1,110 +1,156 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Toggle from '../components/Toggle.svelte';
-  import { call, connectEvents, desktop, errorText, onBridgeEvent } from '../api/bridge';
-  import { app } from '../stores/app.svelte';
-  import { browser } from '../browser/browser.svelte';
+  import { call, desktop, errorText } from '../api/bridge';
 
-  interface Status {
-    supported: boolean;
-    version: string;
+  interface Config {
     enabled: boolean;
-    active: boolean;
-    phase: 'off' | 'starting' | 'running' | 'stopping' | 'error' | 'recovery';
-    message: string;
-    consentRequired: boolean;
-    recoveryRequired: boolean;
+    apiLine: 'primary' | 'backup';
+    ipMode: 'auto' | 'manual';
+    fixedIp: string;
+    dnsMode: 'dnspod' | 'alidns' | 'system' | 'custom';
+    customDns: string;
   }
-  interface Probe { ok: boolean; route: 'steampp' | 'system'; status?: number; elapsedMs: number; message?: string }
+  interface Status {
+    config: Config;
+    selection: { ip: string; category: string; bytesPerSecond: number; warning: string } | null;
+    selecting: boolean;
+  }
+  const defaults: Config = { enabled: false, apiLine: 'primary', ipMode: 'auto', fixedIp: '', dnsMode: 'dnspod', customDns: '' };
+  let config = $state<Config>({ ...defaults });
+  let saved = $state<Config>({ ...defaults });
   let info = $state<Status>();
+  let ready = $state(!desktop);
   let working = $state(false);
+  let selecting = $state(false);
   let checking = $state(false);
+  let loadingIps = $state(false);
+  let options = $state<{ ip: string; category: string }[]>([]);
   let problem = $state('');
   let probe = $state('');
-  const busy = $derived(working || info?.phase === 'starting' || info?.phase === 'stopping');
-  const statusLabel = $derived(info?.phase === 'recovery' ? '需要恢复' : info?.phase === 'starting' ? '正在启动' :
-    info?.phase === 'stopping' ? '正在关闭' : info?.active ? '已启用' : info?.phase === 'error' ? '启动失败' : '已关闭');
+  const dirty = $derived(JSON.stringify(config) !== JSON.stringify(saved));
+  const disabled = $derived(!desktop || !ready || working);
 
+  function apply(status: Status) {
+    info = status;
+    config = { ...status.config };
+    saved = { ...status.config };
+    ready = true;
+  }
   async function refresh() {
-    try { info = await call<Status>('community-status'); }
-    catch (e) { problem ||= errorText(e); }
+    try { apply(await call<Status>('community-status')); problem = ''; }
+    catch (error) { problem = errorText(error); }
   }
-  onMount(() => {
-    if (!desktop) return;
-    const unsubscribe = onBridgeEvent(event => {
-      if (event.type === 'community_acceleration') { info = event.status as Status; probe = ''; }
-    });
-    void connectEvents().catch(() => {});
-    void refresh();
-    return unsubscribe;
-  });
+  onMount(() => { if (desktop) void refresh(); });
 
-  async function toggle(recover = false) {
-    if (!info?.supported || busy) return;
-    const enabled = !info.enabled && !recover;
-    const consent = enabled && info.consentRequired;
+  async function save(next = config) {
+    if (disabled) return;
     working = true; problem = ''; probe = '';
+    let accepted = false;
     try {
-      if (consent && !await app.confirm('启用 Steam 社区加速',
-        'Steam++ 会在本机生成并信任一张根证书，通过本地服务处理加速站点的 HTTPS，再按 Steam++ 规则连接上游。启用时临时修改 Windows hosts；关闭加速或退出 Matcha 时恢复这些记录。\n\n证书留在本机供下次启用。若 Windows 弹出管理员授权，请确认后继续。',
-        '同意并启用')) return;
-      info = recover ? await call<Status>('community-recover', {}, true)
-        : await call<Status>('community-set', { enabled, consent }, true);
-    } catch (e) {
-      await refresh();
-      const message=errorText(e);
-      problem=info?.message && (message===info.message || message.startsWith(info.message+' [')) ? '' : message;
-    }
+      apply(await call<Status>('community-set', { ...next }));
+      accepted = true;
+      options = [];
+    } catch (error) { problem = errorText(error); }
     finally { working = false; }
+    if (accepted && saved.enabled && saved.ipMode === 'auto' && !info?.selection) void select();
   }
-
-  async function check() {
-    checking = true; probe = '';
+  async function select() {
+    if (selecting || dirty || disabled) return;
+    selecting = true; problem = '';
     try {
-      const r = await call<Probe>('community-check');
-      const route = r.route === 'steampp' ? 'Steam++' : '当前网络';
-      probe = r.ok ? `工坊已连通 · ${route} · ${(r.elapsedMs / 1000).toFixed(1)} 秒`
-        : `工坊连接失败 · ${r.status ? `HTTP ${r.status}` : r.message ?? route}`;
-    } catch (e) { probe = errorText(e); }
+      const result = await call<Status>('community-select', { refresh: true });
+      if (JSON.stringify(result.config) === JSON.stringify(saved)) info = result;
+    } catch (error) { problem = errorText(error); }
+    finally { selecting = false; }
+  }
+  async function candidates() {
+    if (loadingIps || disabled) return;
+    loadingIps = true; problem = '';
+    try {
+      const result = await call<{ items: typeof options; warning: string }>('community-candidates', { config: { ...config, ipMode: 'auto', fixedIp: '' } });
+      options = result.items; problem = result.warning;
+    } catch (error) { problem = errorText(error); }
+    finally { loadingIps = false; }
+  }
+  async function check() {
+    if (checking || dirty || disabled) return;
+    checking = true; problem = ''; probe = '';
+    try {
+      const result = await call<{ elapsedMs: number; route: string }>('community-check');
+      probe = `工坊已连通 · ${(result.elapsedMs / 1000).toFixed(1)} 秒`;
+    } catch (error) { problem = errorText(error); }
     finally { checking = false; }
   }
 </script>
 
 <section id="set-network">
   <h2>社区加速</h2>
-  <p class="lead">仅加速创意工坊和 Steam 社区的列表、封面。</p>
   <div class="card">
-    {#if !desktop}
-      <div class="line"><div class="lt"><b>Steam 社区加速</b><span class="sub">桌面版可用</span></div><Toggle on={false} disabled label="Steam 社区加速" onchange={() => {}} /></div>
-    {:else if info?.supported}
-      <div class="line">
-        <div class="lt">
-          <b>Steam 社区加速
-            <span class="state" class:active={info.active} role="status">{#if busy}<LoaderCircle size={11} class="spin" />{:else}<i></i>{/if}{statusLabel}</span></b>
-          {#if info.message}<span class="sub">{info.message}</span>{:else if info.active}<span class="sub">刷新已打开的工坊页面后生效</span>{/if}
-        </div>
-        <Toggle on={info.enabled} disabled={busy || info.recoveryRequired} onchange={() => void toggle()} label="Steam 社区加速" />
+    <div class="line">
+      <div class="lt"><b>工坊加速 <span class="state" class:active={saved.enabled} role="status">
+        {#if selecting || info?.selecting}<LoaderCircle size={11} class="spin" />优选中
+        {:else}<i></i>{!desktop ? '桌面版可用' : !ready ? '读取中' : saved.enabled ? '已启用' : '已关闭'}{/if}
+      </span></b></div>
+      <Toggle on={saved.enabled} disabled={disabled} label="工坊加速" onchange={() => void save(saved.enabled ? { ...saved, enabled: false } : { ...config, enabled: true })} />
+    </div>
+    <div class="line">
+      <div class="lt"><b>数据线路</b></div>
+      <div class="seg" role="group" aria-label="工坊数据线路">
+        <button class:on={config.apiLine === 'primary'} aria-pressed={config.apiLine === 'primary'} disabled={disabled} onclick={() => (config.apiLine = 'primary')}>主线路</button>
+        <button class:on={config.apiLine === 'backup'} aria-pressed={config.apiLine === 'backup'} disabled={disabled} onclick={() => (config.apiLine = 'backup')}>备用线路</button>
       </div>
+    </div>
+    <div class="line">
+      <div class="lt"><b>CDN IP</b></div>
+      <div class="seg" role="group" aria-label="CDN IP 模式">
+        <button class:on={config.ipMode === 'auto'} aria-pressed={config.ipMode === 'auto'} disabled={disabled} onclick={() => (config.ipMode = 'auto')}>自动优选</button>
+        <button class:on={config.ipMode === 'manual'} aria-pressed={config.ipMode === 'manual'} disabled={disabled} onclick={() => (config.ipMode = 'manual')}>手动指定</button>
+      </div>
+    </div>
+    {#if config.ipMode === 'manual'}
       <div class="line">
-        <div class="lt">
-          {#if probe}<span class="sub" role="status">{probe}</span>
-          {:else if problem && problem !== info.message}<span class="sub err" role="alert">{problem}</span>
-          {:else}<span class="sub">基于 <button class="link" onclick={() => { browser.open('https://github.com/BeyondDimension/SteamTools/releases/tag/' + info?.version); app.route = 'browser'; }}>Steam++ {info.version}</button>（开源项目）</span>{/if}
+        <div class="lt"><b>加速 IP</b></div>
+        <div class="address">
+          <input aria-label="加速 IP" placeholder="IPv4 / IPv6" spellcheck="false" list="community-ips" disabled={disabled} bind:value={config.fixedIp} />
+          <datalist id="community-ips">{#each options as option (option.ip)}<option value={option.ip}>{option.category}</option>{/each}</datalist>
+          <button class="icon-btn" aria-label="获取候选 IP" title="获取候选 IP" disabled={disabled || loadingIps} onclick={() => void candidates()}>
+            {#if loadingIps}<LoaderCircle size={14} class="spin" />{:else}<RefreshCw size={14} />{/if}
+          </button>
         </div>
-        {#if info.recoveryRequired}
-          <button class="btn primary" disabled={busy} onclick={() => void toggle(true)}>关闭并恢复网络</button>
-        {:else}
-          <button class="btn" disabled={busy || checking} onclick={() => void check()}>{#if checking}<LoaderCircle size={13} class="spin" />{/if}{checking ? '检测中…' : '检测工坊连接'}</button>
+      </div>
+    {/if}
+    <div class="line">
+      <div class="lt"><b>工坊 DNS</b></div>
+      <select aria-label="工坊 DNS" disabled={disabled} bind:value={config.dnsMode}>
+        <option value="dnspod">腾讯 DNS</option><option value="alidns">阿里 DNS</option>
+        <option value="system">系统 DNS</option><option value="custom">自定义 DNS</option>
+      </select>
+    </div>
+    {#if config.dnsMode === 'custom'}
+      <div class="line"><div class="lt"><b>DNS 地址</b></div>
+        <input class="dns-address" aria-label="DNS 地址" placeholder="IPv4 / IPv6" spellcheck="false" disabled={disabled} bind:value={config.customDns} />
+      </div>
+    {/if}
+    <div class="line">
+      <div class="lt">
+        {#if problem}<span class="sub err" role="alert">{problem}</span>
+        {:else if probe}<span class="sub" role="status">{probe}</span>
+        {:else if saved.enabled && info?.selection}<span class="sub path">{info.selection.ip} · {info.selection.category}{#if info.selection.bytesPerSecond > 0} · {(info.selection.bytesPerSecond / 1048576).toFixed(1)} MiB/s{/if}</span>
+          {#if info.selection.warning}<span class="sub" role="status">{info.selection.warning}</span>{/if}
         {/if}
       </div>
-    {:else if problem}
-      <div class="line"><div class="lt"><b>Steam 社区加速</b><span class="sub err" role="alert">{problem}</span></div><button class="btn" onclick={() => void refresh()}>重试</button></div>
-    {:else if info}
-      <div class="line"><div class="lt"><b>Steam 社区加速</b><span class="sub">{info.message || '这台电脑上的 Matcha 没有带 Steam++ 组件。'}</span></div></div>
-    {:else}
-      <div class="line"><div class="lt"><b>Steam 社区加速</b><span class="sub"><LoaderCircle size={11} class="spin" /> 正在读取加速状态…</span></div></div>
-    {/if}
+      <div class="row">
+        {#if desktop && !ready && problem}<button class="btn" onclick={() => void refresh()}>重试</button>
+        {:else if dirty}<button class="btn primary" disabled={disabled} onclick={() => void save()}>保存</button>
+        {:else}
+          {#if saved.enabled && saved.ipMode === 'auto'}<button class="btn" disabled={disabled || selecting} onclick={() => void select()}>{#if selecting}<LoaderCircle size={13} class="spin" />{/if}重新优选</button>{/if}
+          <button class="btn" disabled={disabled || checking} onclick={() => void check()}>{#if checking}<LoaderCircle size={13} class="spin" />{/if}检测连接</button>
+        {/if}
+      </div>
+    </div>
   </div>
 </section>
 
@@ -113,5 +159,7 @@
   .state i { width: 6px; height: 6px; border-radius: 50%; background: var(--fg-4); }
   .state.active { color: var(--md-primary); }
   .state.active i { background: var(--md-primary); }
+  .address { display: flex; align-items: center; gap: 7px; }
+  .address input, .dns-address { width: 220px; font-family: var(--font-mono); font-size: 12px; }
   .err { color: var(--danger); }
 </style>

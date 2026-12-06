@@ -1,6 +1,5 @@
 <script lang="ts">
   // 玩家已有的参数（Steam 库里的启动选项、autoexec.cfg 里自己写的设置）还没进 Matcha 时，在启动项上方提示导入。
-  // 后端：game-settings-import-preview / -apply（backend/game-settings-import.mjs），茶茶的 game_settings_import 用同一份。
   import { onMount } from 'svelte';
   import Import from '@lucide/svelte/icons/import';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -44,8 +43,7 @@
       plan = next;
       account = next.launch?.accountId ?? null;
     } catch (e) {
-      // 旧版服务没有这个命令：不提示
-      if (!['unknown_command', 'unsupported_capability', 'COMMAND_SCOPE'].includes((e as { code?: string })?.code ?? '')) console.warn('导入预览失败', e);
+      console.warn('导入预览失败', e);
       plan = null;
     }
   }

@@ -1,0 +1,763 @@
+use super::*;
+use crate::Vpk;
+use std::{
+    fs,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+
+fn pe(names: &[&str], dll: bool) -> Vec<u8> {
+    fn u16at(b: &mut [u8], at: usize, n: u16) {
+        b[at..at + 2].copy_from_slice(&n.to_le_bytes());
+    }
+    fn u32at(b: &mut [u8], at: usize, n: u32) {
+        b[at..at + 4].copy_from_slice(&n.to_le_bytes());
+    }
+    let mut b = vec![0; 4096];
+    u16at(&mut b, 0, 0x5a4d);
+    u32at(&mut b, 0x3c, 0x80);
+    u32at(&mut b, 0x80, 0x4550);
+    u16at(&mut b, 0x84, 0x14c);
+    u16at(&mut b, 0x86, 1);
+    u16at(&mut b, 0x94, 0xe0);
+    u16at(&mut b, 0x96, if dll { 0x2000 } else { 2 });
+    u16at(&mut b, 0x98, 0x10b);
+    u32at(&mut b, 0x98 + 60, 0x200);
+    u32at(&mut b, 0x98 + 92, 16);
+    u32at(&mut b, 0x98 + 96, 0x1000);
+    u32at(&mut b, 0x98 + 100, 0x800);
+    let section = 0x98 + 0xe0;
+    b[section..section + 6].copy_from_slice(b".edata");
+    u32at(&mut b, section + 8, 0x800);
+    u32at(&mut b, section + 12, 0x1000);
+    u32at(&mut b, section + 16, 0x800);
+    u32at(&mut b, section + 20, 0x200);
+    u32at(&mut b, 0x218, names.len() as u32);
+    u32at(&mut b, 0x220, 0x1040);
+    let mut cursor = 0x400;
+    for (i, name) in names.iter().enumerate() {
+        u32at(&mut b, 0x240 + i * 4, (cursor - 0x200 + 0x1000) as u32);
+        b[cursor..cursor + name.len()].copy_from_slice(name.as_bytes());
+        cursor += name.len() + 1;
+    }
+    b
+}
+fn fixture() -> (tempfile::TempDir, Arc<Service>, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path().join("game");
+    for sub in ["bin", "left4dead2/addons", "left4dead2/cfg"] {
+        fs::create_dir_all(game.join(sub)).unwrap();
+    }
+    fs::write(game.join("left4dead2.exe"), pe(&[], false)).unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let mut settings = defaults();
+    settings["gameRoot"] = json!(game);
+    storage::write_json(&data.join("settings.json"), &settings).unwrap();
+    let service = Service::new(data, "0.1.0".into()).unwrap();
+    let desktop = dir.path().join("desktop");
+    fs::create_dir(&desktop).unwrap();
+    service.set_native(Arc::new(move |action, _, _| {
+        if action == "desktop-dir" {
+            Ok(json!(desktop))
+        } else {
+            Err(Error::new("desktop_required", "offline fixture"))
+        }
+    }));
+    (dir, service, game)
+}
+fn call(service: &Arc<Service>, command: &str, p: Value) -> Result<Value> {
+    service.dispatch(
+        command,
+        p,
+        json!({"approved":true,"source":"user"}),
+        &Context::default(),
+    )
+}
+
+#[test]
+fn acceleration_settings_persist_and_reject_invalid_addresses_atomically() {
+    let (dir, service, _) = fixture();
+    assert_eq!(
+        call(&service, "community-status", json!({})).unwrap()["config"]["enabled"],
+        false
+    );
+    let config = json!({"enabled":true,"apiLine":"backup","ipMode":"manual","fixedIp":"::ffff:23.59.72.42","dnsMode":"custom","customDns":"119.29.29.29"});
+    let result = service
+        .dispatch("community-set", config, Value::Null, &Context::default())
+        .unwrap();
+    assert_eq!(result["selection"]["ip"], "23.59.72.42");
+    for invalid in [
+        "https://dns.invalid",
+        "119.29.29.29:53",
+        "119.29.29.29,223.5.5.5",
+        "0.0.0.0",
+    ] {
+        let mut next = result["config"].clone();
+        next["customDns"] = json!(invalid);
+        assert_eq!(
+            call(&service, "community-set", next).unwrap_err().code,
+            "acceleration_settings"
+        );
+        assert_eq!(
+            service.settings().unwrap()["workshopNetwork"],
+            result["config"]
+        );
+    }
+    service.close();
+    drop(service);
+    let reopened = Service::new(dir.path().join("data"), "0.1.0".into()).unwrap();
+    assert_eq!(
+        call(&reopened, "community-status", json!({})).unwrap()["config"],
+        result["config"]
+    );
+    reopened.close();
+}
+
+#[test]
+fn workshop_membership_reads_ids_without_parsing_vpk_contents() {
+    let (_dir, service, root) = fixture();
+    let folder = root.join("left4dead2/addons/workshop");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("123.VPK"), b"unreadable VPK body").unwrap();
+    fs::write(folder.join("not-an-id.vpk"), b"ignored").unwrap();
+    let ids = service
+        .core
+        .call_native(
+            "mod-workshop-ids",
+            json!({"gameRoot":root}),
+            Value::Null,
+            &Context::default(),
+        )
+        .unwrap();
+    assert_eq!(ids, json!(["123"]));
+    let state = call(&service, "game-status", json!({})).unwrap();
+    assert_eq!(state["running"], false);
+    assert_eq!(state["root"], json!(root));
+    service.close();
+}
+fn ended(s: &Service, id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let task = array(&s.tasks.list().unwrap())
+            .into_iter()
+            .find(|t| t["taskId"] == id)
+            .unwrap();
+        if matches!(text(&task, "state"), "done" | "failed" | "canceled") {
+            return task;
+        }
+        assert!(Instant::now() < deadline, "task did not end: {task}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+fn package(root: &Path, version: &str) -> Value {
+    fs::create_dir_all(root).unwrap();
+    let m = json!({"schemaVersion":1,"id":"test.package","name":"Test package","version":version,"apiVersion":1,"architecture":"x86","phase":"render-init","entry":"plugin.dll","dependencies":[],"config":[],"actions":[]});
+    fs::write(root.join("plugin.dll"), pe(&["L4P_GetPluginApi"], true)).unwrap();
+    storage::write_json(&root.join("manifest.json"), &m).unwrap();
+    m
+}
+
+#[test]
+fn closing_cancels_inflight_work_and_releases_the_data_directory() {
+    let (_dir, s, _) = fixture();
+    assert_eq!(
+        Service::new(s.data_dir.clone(), "0.1.0".into())
+            .err()
+            .unwrap()
+            .code,
+        "service_busy"
+    );
+    let ctx = Context::default();
+    let active = s.operation(&ctx, true).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        while !ctx.cancelled.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        assert_eq!(ctx.check().unwrap_err().code, "operation_canceled");
+        tx.send(()).unwrap();
+        drop(active);
+    });
+    s.close();
+    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        call(&s, "snapshot", json!({})).unwrap_err().code,
+        "service_closing"
+    );
+    Service::new(s.data_dir.clone(), "0.1.0".into())
+        .unwrap()
+        .close();
+}
+
+#[test]
+fn shared_dependencies_follow_selection_and_block_incompatible_updates_or_removal() {
+    let (dir, s, game) = fixture();
+    let store = transactions::Store::new(&s.data_dir);
+    for (id, deps, role) in [
+        ("test.shared", json!([]), json!("dependency")),
+        (
+            "test.first",
+            json!([{"id":"test.shared","version":"0.1.0"}]),
+            Value::Null,
+        ),
+        (
+            "test.second",
+            json!([{"id":"test.shared","version":"0.1.0"}]),
+            Value::Null,
+        ),
+    ] {
+        let source = dir.path().join(id);
+        let mut m = package(&source, "0.1.0");
+        m["id"] = json!(id);
+        m["dependencies"] = deps;
+        if !role.is_null() {
+            m["loadRole"] = role;
+        }
+        storage::write_json(&source.join("manifest.json"), &m).unwrap();
+        let plan = plugins::Plugins::plan_plugin(
+            &s,
+            &game.to_string_lossy(),
+            &json!({"pluginDirectory":source,"operation":"install"}),
+            &Context::default(),
+        )
+        .unwrap();
+        store.apply(plan, &Context::default()).unwrap();
+    }
+    for id in ["test.first", "test.second"] {
+        call(
+            &s,
+            "set-plugin-enabled",
+            json!({"pluginId":id,"enabled":true}),
+        )
+        .unwrap();
+    }
+    call(
+        &s,
+        "set-plugin-enabled",
+        json!({"pluginId":"test.first","enabled":false}),
+    )
+    .unwrap();
+    assert_eq!(
+        plugins::enabled(&game).unwrap(),
+        ["test.shared", "test.second"]
+    );
+    assert!(plugins::Plugins::maintenance(
+        &s,
+        &game.to_string_lossy(),
+        &json!({"pluginId":"test.shared","operation":"uninstall"})
+    )
+    .is_err());
+    let source = dir.path().join("next");
+    let mut m = package(&source, "0.2.0");
+    m["id"] = json!("test.shared");
+    m["loadRole"] = json!("dependency");
+    storage::write_json(&source.join("manifest.json"), &m).unwrap();
+    assert_eq!(
+        plugins::Plugins::plan_plugin(
+            &s,
+            &game.to_string_lossy(),
+            &json!({"pluginDirectory":source,"operation":"update"}),
+            &Context::default()
+        )
+        .err()
+        .unwrap()
+        .code,
+        "dependency_version"
+    );
+    assert_eq!(
+        plugins::enabled(&game).unwrap(),
+        ["test.shared", "test.second"]
+    );
+    call(
+        &s,
+        "set-plugin-enabled",
+        json!({"pluginId":"test.second","enabled":false}),
+    )
+    .unwrap();
+    assert!(plugins::enabled(&game).unwrap().is_empty());
+    let uninstall = plugins::Plugins::maintenance(
+        &s,
+        &game.to_string_lossy(),
+        &json!({"pluginId":"test.shared","operation":"uninstall"}),
+    )
+    .unwrap();
+    store.apply(uninstall, &Context::default()).unwrap();
+    s.close();
+}
+
+#[test]
+fn plugin_manifest_rejects_unrenderable_catalogs_and_invalid_parameter_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = package(dir.path(), "0.1.0");
+    let mut m = original.clone();
+    m["presentation"] = json!({"schema":1,"catalog":{"id":"test.catalog","title":"Test","author":"Author","summary":"Summary"}});
+    assert!(plugins::manifest(&m).is_err());
+    m["presentation"]["collections"] =
+        json!([{"id":"test.collection","title":"Test","author":"Author","summary":"Summary"}]);
+    plugins::manifest(&m).unwrap();
+    for field in [
+        json!({"type":"number","minimum":"zero","default":0}),
+        json!({"type":"integer","minimum":0.5,"default":1}),
+        json!({"type":"number","minimum":5,"maximum":2,"default":3}),
+        json!({"type":"string","maxLength":-1,"default":"value"}),
+    ] {
+        let mut m = original.clone();
+        let mut f = field;
+        f["id"] = json!("test.value");
+        f["label"] = json!("Value");
+        f["apply"] = json!("next-launch");
+        m["config"] = json!([f]);
+        assert!(plugins::manifest(&m).is_err());
+    }
+}
+
+#[test]
+fn service_settings_reopen_and_malformed_task_records_return_errors() {
+    let (dir, s, _) = fixture();
+    let profile = json!({"id":"second","name":"第二方案","modIds":[],"pluginIds":[]});
+    call(&s, "save-profile", json!({"profile":profile})).unwrap();
+    call(&s, "select-profile", json!({"id":"second"})).unwrap();
+    call(&s, "set-launch-mode", json!({"mode":"clean"})).unwrap();
+    s.close();
+    let reopened = Service::new(s.data_dir.clone(), "0.1.0".into()).unwrap();
+    assert_eq!(reopened.settings().unwrap()["activeProfileId"], "second");
+    assert_eq!(*reopened.mode.lock().unwrap(), "clean");
+    assert_eq!(
+        reopened.settings().unwrap()["profiles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        call(&reopened, "bilibili-search", json!({"keyword":"","page":1}))
+            .unwrap_err()
+            .code,
+        "invalid_argument"
+    );
+    reopened.close();
+    storage::write_json(
+        &dir.path().join("data/tasks.json"),
+        &json!({"version":1,"tasks":[{"taskId":"bad","request":{}}]}),
+    )
+    .unwrap();
+    assert!(Service::new(s.data_dir.clone(), "0.1.0".into()).is_err());
+}
+
+#[test]
+fn service_folder_tasks_publish_real_vpks_and_import_to_the_profile() {
+    let (dir, s, game) = fixture();
+    let materials = dir.path().join("materials");
+    fs::create_dir(&materials).unwrap();
+    fs::write(materials.join("test.vmt"), b"LightmappedGeneric {}").unwrap();
+    let input = call(
+        &s,
+        "preview-mod-input",
+        json!({"file":materials,"replaceExisting":true}),
+    )
+    .unwrap();
+    let task=call(&s,"pack-mod-folder",json!({"file":materials,"gameRoot":game,"sourceStamp":input["sourceStamp"],"categoryId":"cat-none"})).unwrap();
+    let done = ended(&s, text(&task, "taskId"));
+    assert_eq!(done["state"], "done", "{done}");
+    let id = text(&done, "modId");
+    let source = game.join("left4dead2/addons").join(id);
+    assert!(Vpk::open(&source)
+        .unwrap()
+        .entry("materials/test.vmt")
+        .is_some());
+    assert_eq!(s.settings().unwrap()["profiles"][0]["modIds"], json!([id]));
+    assert_eq!(
+        fs::read(materials.join("test.vmt")).unwrap(),
+        b"LightmappedGeneric {}"
+    );
+    let removed = call(
+        &s,
+        "task-remove",
+        json!({"taskIds":[task["taskId"],uuid::Uuid::new_v4().to_string()]}),
+    )
+    .unwrap();
+    assert_eq!(removed["removed"], json!([task["taskId"]]));
+    assert!(source.exists());
+    s.close();
+}
+
+#[test]
+fn durable_file_transaction_rolls_back_cancel_and_rejects_external_changes() {
+    let (_dir, s, game) = fixture();
+    fs::write(game.join("bin/original.dll"), b"old").unwrap();
+    let store = transactions::Store::new(&s.data_dir);
+    let mut plan = store.plan(&game, "fixture").unwrap();
+    plan.change(&game, "bin/original.dll", Some(b"new".to_vec()))
+        .unwrap();
+    plan.change(&game, "bin/second.dll", Some(b"second".to_vec()))
+        .unwrap();
+    plan.next["status"] = json!("installed");
+    let ctx = Context::default();
+    let cancel = ctx.cancelled.clone();
+    let ctx = Context {
+        progress: Some(Arc::new(move |_| cancel.store(true, Ordering::Release))),
+        ..ctx
+    };
+    assert_eq!(
+        store.apply(plan, &ctx).unwrap_err().code,
+        "operation_canceled"
+    );
+    assert_eq!(fs::read(game.join("bin/original.dll")).unwrap(), b"old");
+    assert!(!game.join("bin/second.dll").exists());
+    let mut plan = store.plan(&game, "fixture").unwrap();
+    plan.change(&game, "bin/original.dll", Some(b"new".to_vec()))
+        .unwrap();
+    fs::write(game.join("bin/original.dll"), b"player edit").unwrap();
+    assert_eq!(
+        store.apply(plan, &Context::default()).unwrap_err().code,
+        "platform_plan_stale"
+    );
+    assert_eq!(
+        fs::read(game.join("bin/original.dll")).unwrap(),
+        b"player edit"
+    );
+    s.close();
+}
+
+#[test]
+fn package_update_keeps_config_and_rollback_restores_the_previous_manifest() {
+    let (dir, s, game) = fixture();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    for (source, version) in [(&first, "0.1.0"), (&second, "0.2.0")] {
+        let mut m = package(source, version);
+        m["config"] = json!([{"id":"level","label":"Level","type":"integer","default":1,"minimum":0,"maximum":10,"apply":"next-launch"}]);
+        storage::write_json(&source.join("manifest.json"), &m).unwrap();
+        fs::write(source.join("config.json"), b"{\"level\":1}").unwrap();
+    }
+    let store = transactions::Store::new(&s.data_dir);
+    let install = plugins::Plugins::plan_plugin(
+        &s,
+        &game.to_string_lossy(),
+        &json!({"pluginDirectory":first,"operation":"install"}),
+        &Context::default(),
+    )
+    .unwrap();
+    store.apply(install, &Context::default()).unwrap();
+    let installed = game.join("bin/l4p/plugins/test.package");
+    fs::write(installed.join("config.json"), b"{\"level\":2}").unwrap();
+    call(
+        &s,
+        "set-plugin-enabled",
+        json!({"pluginId":"test.package","enabled":true}),
+    )
+    .unwrap();
+    let update = plugins::Plugins::plan_plugin(
+        &s,
+        &game.to_string_lossy(),
+        &json!({"pluginDirectory":second,"operation":"update"}),
+        &Context::default(),
+    )
+    .unwrap();
+    store.apply(update, &Context::default()).unwrap();
+    let m: Value =
+        serde_json::from_slice(&fs::read(installed.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(m["version"], "0.2.0");
+    assert_eq!(
+        fs::read(installed.join("config.json")).unwrap(),
+        b"{\"level\":2}"
+    );
+    fs::write(installed.join("config.json"), b"{\"level\":4}").unwrap();
+    let rollback = plugins::Plugins::maintenance(
+        &s,
+        &game.to_string_lossy(),
+        &json!({"pluginId":"test.package","operation":"rollback"}),
+    )
+    .unwrap();
+    store.apply(rollback, &Context::default()).unwrap();
+    let m: Value =
+        serde_json::from_slice(&fs::read(installed.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(m["version"], "0.1.0");
+    assert_eq!(
+        fs::read(installed.join("config.json")).unwrap(),
+        b"{\"level\":4}"
+    );
+    call(
+        &s,
+        "set-plugin-enabled",
+        json!({"pluginId":"test.package","enabled":false}),
+    )
+    .unwrap();
+    let mut m: Value = storage::read_json(&second.join("manifest.json"), Value::Null).unwrap();
+    m["config"][0]["maximum"] = json!(1);
+    storage::write_json(&second.join("manifest.json"), &m).unwrap();
+    assert_eq!(
+        plugins::Plugins::plan_plugin(
+            &s,
+            &game.to_string_lossy(),
+            &json!({"pluginDirectory":second,"operation":"update"}),
+            &Context::default()
+        )
+        .err()
+        .unwrap()
+        .code,
+        "plugin_config_incompatible"
+    );
+    m["config"][0]["maximum"] = json!(10);
+    storage::write_json(&second.join("manifest.json"), &m).unwrap();
+    let update = plugins::Plugins::plan_plugin(
+        &s,
+        &game.to_string_lossy(),
+        &json!({"pluginDirectory":second,"operation":"update"}),
+        &Context::default(),
+    )
+    .unwrap();
+    store.apply(update, &Context::default()).unwrap();
+    assert!(plugins::enabled(&game).unwrap().is_empty());
+    let uninstall = plugins::Plugins::maintenance(
+        &s,
+        &game.to_string_lossy(),
+        &json!({"pluginId":"test.package","operation":"uninstall"}),
+    )
+    .unwrap();
+    store.apply(uninstall, &Context::default()).unwrap();
+    assert_eq!(
+        fs::read(installed.join("config.json")).unwrap(),
+        b"{\"level\":4}"
+    );
+    assert!(!installed.join("plugin.dll").exists());
+    s.close();
+}
+
+#[test]
+fn intake_previews_recheck_the_entire_package_before_import() {
+    let (dir, s, _) = fixture();
+    let source = dir.path().join("source");
+    package(&source, "0.1.0");
+    let intake = call(&s, "plugin-intake-inspect", json!({"file":source})).unwrap();
+    assert_eq!(intake["outcome"], "sdk-ready", "{intake}");
+    let candidate = PathBuf::from(text(&intake, "preparedDirectory"));
+    fs::write(candidate.join("plugin.dll"), b"changed").unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "plugin-intake-import-preview",
+            json!({"intakeId":intake["intakeId"],"candidateId":intake["candidateId"]})
+        )
+        .unwrap_err()
+        .code,
+        "intake_stale"
+    );
+    assert_eq!(
+        fs::read(source.join("plugin.dll")).unwrap(),
+        pe(&["L4P_GetPluginApi"], true)
+    );
+    s.close();
+}
+
+#[test]
+fn rate_budget_caps_idle_credit_and_cancel_releases_a_queued_reader() {
+    let rate = Arc::new(crate::tasks::Bandwidth::default());
+    rate.set(1000).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let ctx = Context {
+        rate: Some(rate.clone()),
+        ..Default::default()
+    };
+    let started = Instant::now();
+    let bytes = rt.block_on(ctx.take_bytes(1000)).unwrap();
+    assert_eq!(bytes, 100);
+    assert!(started.elapsed() >= Duration::from_millis(90));
+    let aborted = Context {
+        rate: Some(rate.clone()),
+        ..Default::default()
+    };
+    aborted.cancelled.store(true, Ordering::Release);
+    assert_eq!(
+        rt.block_on(aborted.take_bytes(1000)).unwrap_err().code,
+        "operation_canceled"
+    );
+    saturate(rate, &rt);
+}
+fn saturate(rate: Arc<crate::tasks::Bandwidth>, rt: &tokio::runtime::Runtime) {
+    rate.set(0).unwrap();
+    let ctx = Context {
+        rate: Some(rate),
+        ..Default::default()
+    };
+    assert_eq!(rt.block_on(ctx.take_bytes(1024)).unwrap(), 1024);
+}
+
+#[test]
+fn runtime_preview_applies_and_bundled_packages_can_be_updated_and_uninstalled() {
+    let (dir, s, game) = fixture();
+    let resources = dir.path().join("resources");
+    let dist = resources.join("native/build-x86/dist");
+    package(&dist.join("bin/l4p/plugins/test.package"), "0.1.0");
+    fs::create_dir_all(dist.join("bin/neko/plugins")).unwrap();
+    fs::write(
+        dist.join("bin/neko/plugins/MatchaRuntime.dll"),
+        pe(&["GetL4NPluginInstance"], true),
+    )
+    .unwrap();
+    fs::write(
+        dist.join("bin/l4p/l4p_runtime.dll"),
+        pe(&["L4P_RuntimeInitialize", "L4P_RuntimeFactoryReady"], true),
+    )
+    .unwrap();
+    fs::write(dist.join("bin/l4p/enabled.txt"), b"test.package\n").unwrap();
+    let mut exe = pe(&[], false);
+    exe.extend_from_slice(b"left4neko.dll");
+    fs::write(game.join("left4dead2.exe"), exe).unwrap();
+    fs::write(game.join("bin/left4neko.dll"), pe(&[], true)).unwrap();
+    s.set_resources(resources);
+    let preview = call(&s, "plan-install", json!({})).unwrap();
+    call(&s, "apply-install", json!({"planId":preview["planId"]})).unwrap();
+    let installed =
+        plugins::Plugins::inventory(&s, &game.to_string_lossy(), &Context::default()).unwrap();
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0]["managed"], true);
+    let second = dir.path().join("new-package");
+    package(&second, "0.2.0");
+    let intake = call(&s, "plugin-intake-inspect", json!({"file":second})).unwrap();
+    let preview = call(
+        &s,
+        "plugin-intake-import-preview",
+        json!({"intakeId":intake["intakeId"],"candidateId":intake["candidateId"]}),
+    )
+    .unwrap();
+    assert_eq!(preview["operation"], "update");
+    call(
+        &s,
+        "plugin-intake-import",
+        json!({"planId":preview["planId"]}),
+    )
+    .unwrap();
+    let preview = call(
+        &s,
+        "plugin-maintenance-preview",
+        json!({"pluginId":"test.package","operation":"uninstall"}),
+    )
+    .unwrap();
+    let result = call(
+        &s,
+        "plugin-maintenance-apply",
+        json!({"planId":preview["planId"]}),
+    )
+    .unwrap();
+    assert!(Path::new(text(&result, "backupDirectory")).exists());
+    assert!(
+        plugins::Plugins::inventory(&s, &game.to_string_lossy(), &Context::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!plugins::enabled(&game)
+        .unwrap()
+        .contains(&"test.package".into()));
+    s.close();
+}
+
+#[test]
+fn quick_test_preparation_reuses_owned_environment_and_preserves_game_content() {
+    let (dir, s, game) = fixture();
+    let input = dir.path().join("campaign");
+    fs::create_dir_all(input.join("maps")).unwrap();
+    fs::write(input.join("maps/test_map.bsp"), b"map fixture").unwrap();
+    let source = call(&s, "preview-mod-input", json!({"file":input})).unwrap();
+    let task = call(
+        &s,
+        "pack-mod-folder",
+        json!({"file":input,"gameRoot":game,"sourceStamp":source["sourceStamp"]}),
+    )
+    .unwrap();
+    let done = ended(&s, text(&task, "taskId"));
+    assert_eq!(done["state"], "done", "{done}");
+    let id = text(&done, "modId");
+    fs::create_dir_all(game.join("left4dead2/materials")).unwrap();
+    fs::write(
+        game.join("left4dead2/materials/keep.vmt"),
+        b"player material",
+    )
+    .unwrap();
+    let resources = dir.path().join("resources");
+    fs::create_dir_all(resources.join("assets/runtime/quick-test")).unwrap();
+    fs::write(
+        resources.join("assets/runtime/quick-test/flare_quicktest.nut"),
+        "print(\"__TOKEN__\");",
+    )
+    .unwrap();
+    s.set_resources(resources);
+    let preset = json!({"modIds":[id],"mapModId":id,"map":"test_map","width":960,"quiet":true,"infiniteAmmo":true});
+    let first =
+        quick_test::prepare(&s, &game.to_string_lossy(), &preset, &Context::default()).unwrap();
+    let second =
+        quick_test::prepare(&s, &game.to_string_lossy(), &preset, &Context::default()).unwrap();
+    let a = storage::read_json(
+        &Path::new(text(&first, "directory")).join("environment.json"),
+        Value::Null,
+    )
+    .unwrap();
+    let b = storage::read_json(
+        &Path::new(text(&second, "directory")).join("environment.json"),
+        Value::Null,
+    )
+    .unwrap();
+    assert_eq!(a["plan"], b["plan"]);
+    assert_eq!(first["directory"], second["directory"]);
+    assert_eq!(second["cacheHit"], true);
+    let folder = Path::new(text(&first, "directory"));
+    assert!(game::same_path(
+        &dunce::canonicalize(folder.join("left4dead2/materials")).unwrap(),
+        &game.join("left4dead2/materials")
+    ));
+    assert_eq!(
+        fs::read(game.join("left4dead2/materials/keep.vmt")).unwrap(),
+        b"player material"
+    );
+    let cfg = fs::read_to_string(folder.join("flare/cfg/flare_test.cfg")).unwrap();
+    assert!(cfg.contains("sv_lan 1"));
+    assert!(cfg.contains("sv_infinite_ammo 1"));
+    assert!(
+        !fs::read_to_string(folder.join("flare/scripts/vscripts/flare_quicktest.nut"))
+            .unwrap()
+            .contains("__TOKEN__")
+    );
+    let cancel = Context::default();
+    cancel.cancelled.store(true, Ordering::Release);
+    assert!(quick_test::prepare(&s, &game.to_string_lossy(), &preset, &cancel).is_err());
+    assert_eq!(
+        fs::read(game.join("left4dead2/materials/keep.vmt")).unwrap(),
+        b"player material"
+    );
+    s.close();
+}
+
+#[test]
+fn recycle_preview_rejects_changed_sources_before_using_the_system_recycle_bin() {
+    let (dir, s, _) = fixture();
+    let file = dir.path().join("external.vpk");
+    fs::write(&file, b"external fixture").unwrap();
+    let mut settings = s.settings().unwrap();
+    settings["favoriteRefs"]["favorite-file:fixture"] =
+        json!({"absolutePath":file,"referenceKind":"file"});
+    *s.settings.lock().unwrap() = settings;
+    let preview = call(
+        &s,
+        "preview-recycle-favorites",
+        json!({"ids":["favorite-file:fixture"]}),
+    )
+    .unwrap();
+    fs::write(&file, b"changed original").unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "recycle-favorite-files",
+            json!({"ids":["favorite-file:fixture"],"plan":preview})
+        )
+        .unwrap_err()
+        .code,
+        "file_changed"
+    );
+    assert_eq!(fs::read(file).unwrap(), b"changed original");
+    s.close();
+}

@@ -1,4 +1,4 @@
-// Generated from preset.json; run scripts/generate-skeeto-presets.mjs
+// Generated from preset.json; run scripts/native/generate-presets.mjs
 static constexpr const char* kPluginId = "skeeto.view-tilt";
 static constexpr const char* kPluginVersion = "0.1.2";
 static constexpr const char* kDefinition = R"PRESET({"id":"skeeto.view-tilt","name":"视角倾斜","summary":"侧移时产生轻微的视角倾斜，独立调整角度与速度阈值。","description":"移植 Black Mesa View Tilt 的两个视觉参数：倾斜角度 0–12 度，侧移阈值 0–500。角度为 0 时释放倾斜参数。沿用客户端本地视觉参数，关闭后恢复。","source":"src/skeeto/core/skeeto_proxy.cpp :: ClientUxApplyViewRoll / ClampLocalViewRollAngle / ClampLocalViewRollSpeed","collections":[{"id":"skeeto.visuals","title":"视觉与声音","author":"Skeeto contributors · Flare 移植","summary":"按喜好调整画面和声音"}],"tags":["源码移植","待游戏实测"],"localOnly":false,"fields":{"active":{"label":"功能总开关","type":"boolean","default":true},"angle":{"label":"倾斜角度（度）","type":"integer","default":4,"minimum":0,"maximum":12},"speed":{"label":"侧移速度阈值","type":"integer","default":200,"minimum":0,"maximum":500}},"entries":[{"name":"sv_rollangle","setting":"angle","zeroDisables":true},{"name":"sv_rollspeed","setting":"speed","requires":"angle"}]})PRESET";

@@ -37,7 +37,7 @@
 <dialog bind:this={dialog} class="edit" aria-labelledby="edit-title" oncancel={e => { e.preventDefault(); dialog?.close(); }}>
   <header><h2 id="edit-title">编辑资料</h2><button class="icon-btn" aria-label="关闭" onclick={() => dialog?.close()}><X size={16}/></button></header>
   <form class="body" onsubmit={e => { e.preventDefault(); void save(); }}>
-    <p class="lead">修改会保存为 Matcha 的补充资料，标记为「手动修改」；作者的包保持原样。清空一项就恢复成开发者或茶茶整理的原资料。开发者编排的内容块不在这里编辑。</p>
+    <p class="lead">修改会保存为 Matcha 的补充资料，标记为「手动修改」；作者的包保持原样。清空一项就恢复成开发者的原资料。开发者编排的内容块不在这里编辑。</p>
     <div class="two"><label><span>名称</span><input bind:value={f.name}/></label><label><span>作者</span><input bind:value={f.author}/></label></div>
     <label><span>一句话简介 <em>{[...f.summary].length}/160</em></span><input bind:value={f.summary}/></label>
     <label><span>说明 <em>支持段落、列表、**粗体**、`代码`</em></span><textarea rows="7" bind:value={f.description}></textarea></label>

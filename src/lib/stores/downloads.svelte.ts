@@ -1,7 +1,7 @@
 // 下载页与侧栏共用的下载状态：创意工坊下载 / 解包任务 + 内置浏览器下载的文件。
 // 两种「拿掉」：
 //   收进历史（archived）：从「当前」里拿走，「历史」里还在——下载页上的「×」和「全部收进历史」，只在本机记；
-//   删除记录：只在「历史」里做。Mod 任务走后端 task-remove（文件和 Mod 都留着）；网页下载和旧后端只在本机隐藏（hidden）。
+//   删除记录：只在「历史」里做。Mod 任务走后端 task-remove（文件和 Mod 都留着）；网页下载在本机隐藏（hidden）。
 import { SvelteSet } from 'svelte/reactivity';
 import { getCurrentWindow, ProgressBarStatus } from '@tauri-apps/api/window';
 import { app } from './app.svelte';
@@ -21,12 +21,10 @@ const write = (key: string, value: unknown) => { try { localStorage.setItem(key,
 export const RECENT_MS = 7 * 86_400_000;
 export const ended = (t: ModTask) => t.state === 'done' || t.state === 'failed' || t.state === 'canceled';
 const rank = (t: ModTask) => (t.state === 'running' || t.state === 'verifying' ? 0 : t.state === 'queued' ? 1 : t.state === 'paused' ? 2 : 3);
-/** 结束时间：本次尝试结束时固定；旧记录没有就用 updatedAt */
+/** 结束时间：完成或取消时固定 */
 export const endAt = (t: ModTask) => t.finishedAt ?? t.updatedAt;
-/** 网页下载的时间：结束时间，没有就用开始时间；旧记录两个都没有时为 null */
+/** 网页下载结束时间，进行中的下载使用开始时间 */
 export const webAt = (d: BrowserDownload) => d.finishedAt ?? d.startedAt ?? null;
-/** 后端还没有这个命令（旧版本地服务） */
-const missing = (e: unknown) => ['unsupported_capability', 'unknown_command'].includes((e as { code?: string })?.code ?? '');
 
 export const size = (b: number) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GiB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MiB` : `${Math.max(0, Math.round(b / 1024))} KiB`);
 const amount = (t: ModTask, n: number) => (t.unit === 'files' ? `${n}` : size(n));
@@ -75,11 +73,10 @@ export function taskLine(t: ModTask): string {
 
 const webPending = (state: BrowserDownload['state'] | undefined) => state === 'downloading' || state === 'paused' || state === 'waiting';
 export const webEnded = (d: BrowserDownload) => !webPending(d.state);
-/** 网页下载有字节进度；兼容没有字节数的旧下载记录 */
+/** 网页下载有字节进度；总量未知时等待字节进度 */
 export const webSized = (d: BrowserDownload) => d.state === 'downloading' && d.received !== undefined;
 
 class Downloads {
-  hidden = new SvelteSet<string>(read<string[]>('flare.tasks.hidden', []));
   hiddenWeb = new SvelteSet<string>(read<string[]>('flare.downloads.web-hidden', []));
   archived = new SvelteSet<string>(read<string[]>('flare.tasks.archived', []));
   archivedWeb = new SvelteSet<string>(read<string[]>('flare.downloads.web-archived', []));
@@ -91,7 +88,7 @@ class Downloads {
   fresh = new SvelteSet<string>();
 
   /** 只管 Mod 的下载和解包；外部平台任务在插件页显示 */
-  tasks = $derived(app.tasks.filter((t) => ['download', 'extract', 'pack'].includes(t.kind) && !this.hidden.has(t.taskId))
+  tasks = $derived(app.tasks.filter((t) => ['download', 'extract', 'pack'].includes(t.kind))
     .sort((a, b) => rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt)));
   active = $derived(this.tasks.filter((t) => !ended(t)));
   /** 排队、运行、校验中的；暂停的不占名额，也不算进速度、进度和角标 */
@@ -152,9 +149,8 @@ class Downloads {
   /** 排队中的下载数（大小未知，不在剩余时间里） */
   waiting = $derived(this.active.filter((t) => t.kind === 'download' && t.state === 'queued').length);
 
-  /** 并发和限速（后端 download-settings-*）；没读到时为 null，旧后端时 limitsMissing */
+  /** 并发和限速（后端 download-settings-*）；读取前为 null */
   limits = $state<DownloadSettings | null>(null);
-  limitsMissing = $state(false);
   limitsError = $state('');
 
   constructor() {
@@ -184,7 +180,6 @@ class Downloads {
         const timer = setInterval(() => transfer.tick(new Set(this.streams)), 1000);
         return () => { clearInterval(timer); transfer.reset(); };
       });
-      $effect(() => write('flare.tasks.hidden', [...this.hidden]));
       $effect(() => write('flare.downloads.web-hidden', [...this.hiddenWeb]));
       $effect(() => write('flare.tasks.archived', [...this.archived]));
       $effect(() => write('flare.downloads.web-archived', [...this.archivedWeb]));
@@ -192,7 +187,7 @@ class Downloads {
       $effect(() => {
         if (!app.tasks.length) return;
         const alive = new Set(app.tasks.map((t) => t.taskId));
-        for (const set of [this.hidden, this.archived]) for (const id of [...set]) if (!alive.has(id)) set.delete(id);
+        for (const set of [this.archived]) for (const id of [...set]) if (!alive.has(id)) set.delete(id);
       });
       $effect(() => {
         if (!browser.downloads.length) return;
@@ -265,10 +260,7 @@ class Downloads {
       for (const id of removed) this.archived.delete(id);
       return removed.length;
     } catch (e) {
-      if (!missing(e)) { app.notify({ kind: 'error', text: `删除记录失败：${errorText(e)}` }); return 0; }
-      // 旧后端没有 task-remove：只在本机藏起来
-      for (const id of ids) { this.hidden.add(id); this.archived.delete(id); }
-      return ids.length;
+       app.notify({ kind: 'error', text: `删除记录失败：${errorText(e)}` }); return 0;
     }
   }
   /** 网页下载的记录由内置浏览器管，这里只在本机藏起来；文件保留 */
@@ -303,8 +295,8 @@ class Downloads {
   }
 
   async loadLimits() {
-    try { this.limits = await api.downloadSettingsGet(); this.limitsMissing = false; this.limitsError = ''; }
-    catch (e) { this.limitsMissing = missing(e); this.limitsError = this.limitsMissing ? '' : errorText(e); }
+    try { this.limits = await api.downloadSettingsGet(); this.limitsError = ''; }
+    catch (e) { this.limitsError = errorText(e); }
   }
   /** 可以只改一个字段；先显示新值，失败就退回原值 */
   async setLimits(patch: Partial<DownloadSettings>) {

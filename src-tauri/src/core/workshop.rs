@@ -1,0 +1,1478 @@
+use crate::{
+    mod_files,
+    vpk_tasks::Stage,
+    workshop_network::{self, Config, Network},
+    Context, Error, Result, Vpk,
+};
+use base64::Engine;
+use regex::Regex;
+use reqwest::{Client, Url};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
+    io::{Cursor, Write},
+    path::Path,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+const MAX_DOWNLOAD: f64 = 8.0 * 1024.0 * 1024.0 * 1024.0;
+fn id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 20
+        && value.as_bytes()[0] != b'0'
+        && value.bytes().all(|c| c.is_ascii_digit())
+}
+fn ids(value: &Value) -> Result<Vec<String>> {
+    let values = value
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 100)
+        .ok_or_else(|| Error::new("invalid_argument", "每次请选择 1–100 个有效工坊 ID。"))?;
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for value in values {
+        let value = value
+            .as_str()
+            .filter(|s| id(s))
+            .ok_or_else(|| Error::new("invalid_argument", "每次请选择 1–100 个有效工坊 ID。"))?;
+        if seen.insert(value.to_owned()) {
+            result.push(value.into());
+        }
+    }
+    Ok(result)
+}
+fn string(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        _ => value.to_string(),
+    }
+}
+fn number(value: &Value) -> f64 {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or_default()
+}
+
+pub(super) fn browse_url(p: &Value) -> Result<Url> {
+    let search = p.get("search").unwrap_or(&Value::Null);
+    let tag = p.get("tag").unwrap_or(&Value::Null);
+    let search = if p.get("search").is_none() {
+        ""
+    } else {
+        search.as_str().ok_or_else(browse_error)?
+    };
+    let tag = if p.get("tag").is_none() {
+        ""
+    } else {
+        tag.as_str().ok_or_else(browse_error)?
+    };
+    let sort = p
+        .get("sort")
+        .map_or(Some("trend"), Value::as_str)
+        .ok_or_else(browse_error)?;
+    let page = p
+        .get("page")
+        .map_or(Some(1), Value::as_u64)
+        .ok_or_else(browse_error)?;
+    let kind = p
+        .get("kind")
+        .map_or(Some("item"), Value::as_str)
+        .ok_or_else(browse_error)?;
+    if search.encode_utf16().count() > 200
+        || tag.encode_utf16().count() > 80
+        || !(1..=1000).contains(&page)
+        || ![
+            "trend",
+            "mostrecent",
+            "lastupdated",
+            "totaluniquesubscribers",
+            "textsearch",
+        ]
+        .contains(&sort)
+        || !["item", "collection"].contains(&kind)
+    {
+        return Err(browse_error());
+    }
+    let keyword = search.trim();
+    let mut url =
+        Url::parse("https://steamcommunity.com/workshop/browse/").expect("Steam browse URL");
+    url.query_pairs_mut().extend_pairs([
+        ("appid", "550"),
+        (
+            "browsesort",
+            if sort == "textsearch" && keyword.is_empty() {
+                "trend"
+            } else {
+                sort
+            },
+        ),
+        (
+            "section",
+            if kind == "collection" {
+                "collections"
+            } else {
+                "readytouseitems"
+            },
+        ),
+        ("days", "7"),
+        ("p", &page.to_string()),
+        ("numperpage", "30"),
+        ("searchtext", keyword),
+        ("l", "schinese"),
+    ]);
+    if !tag.is_empty() {
+        url.query_pairs_mut().append_pair("requiredtags[]", tag);
+    }
+    Ok(url)
+}
+fn browse_error() -> Error {
+    Error::new(
+        "invalid_argument",
+        "请检查工坊搜索条件（关键词最多 200 字，第 1–1000 页）。",
+    )
+}
+fn page_error() -> Error {
+    Error::new(
+        "workshop_page_changed",
+        "Steam 列表暂时读取失败，请重试，或在 Steam 查看。",
+    )
+}
+
+#[derive(Clone)]
+struct Page {
+    raws: Vec<Value>,
+    authors: HashMap<String, String>,
+    page: Value,
+    total_pages: Value,
+    total: Value,
+}
+fn accelerated_query(params: &Value) -> Vec<(&'static str, String)> {
+    let sort = match params["sort"].as_str().unwrap_or("trend") {
+        "mostrecent" => "recent",
+        "totaluniquesubscribers" => "subs",
+        "textsearch" => "relevance",
+        _ => "trend",
+    };
+    vec![
+        ("page", params["page"].as_u64().unwrap_or(1).to_string()),
+        ("q", string(&params["search"]).trim().into()),
+        ("sort", sort.into()),
+        ("tags", string(&params["tag"])),
+        (
+            "filetype",
+            if params["kind"] == "collection" {
+                "1"
+            } else {
+                "0"
+            }
+            .into(),
+        ),
+    ]
+}
+fn accelerated_page(data: &Value, params: &Value) -> Result<Page> {
+    let response = &data["response"];
+    let total = response["total"].as_u64().ok_or_else(page_error)?;
+    let mut raws = match response.get("publishedfiledetails") {
+        None => Vec::new(),
+        Some(rows) => rows
+            .as_array()
+            .filter(|rows| rows.len() <= 50)
+            .cloned()
+            .ok_or_else(page_error)?,
+    };
+    for raw in &mut raws {
+        if !id(&string(&raw["publishedfileid"])) {
+            return Err(page_error());
+        }
+        if raw.get("consumer_appid").is_none() {
+            raw["consumer_appid"] = raw["consumer_app_id"].clone();
+        }
+        raw["short_description"] = raw["file_description"].clone();
+    }
+    Ok(Page {
+        raws,
+        authors: HashMap::new(),
+        page: json!(params["page"].as_u64().unwrap_or(1)),
+        total_pages: json!(total.div_ceil(50).clamp(1, 1000)),
+        total: json!(total),
+    })
+}
+fn parse_browse(html: &str) -> Result<Page> {
+    static SCRIPT: OnceLock<Regex> = OnceLock::new();
+    let script = SCRIPT.get_or_init(|| {
+        Regex::new(r#"(?is)<script\b[^>]*\bid="valve-ssr-data"[^>]*>(.*?)</script>"#)
+            .expect("SSR expression")
+    });
+    let data = script
+        .captures(html)
+        .and_then(|c| c.get(1))
+        .ok_or_else(page_error)?;
+    let ssr: Value = serde_json::from_str(data.as_str()).map_err(|_| page_error())?;
+    let queries: Value = serde_json::from_str(
+        ssr["renderContext"]["queryData"]
+            .as_str()
+            .ok_or_else(page_error)?,
+    )
+    .map_err(|_| page_error())?;
+    let queries = queries["queries"].as_array().ok_or_else(page_error)?;
+    let data = queries
+        .iter()
+        .find(|q| q["queryKey"][0] == "workshop_browse" && q["queryKey"][1]["appid"] == 550)
+        .map(|q| &q["state"]["data"])
+        .ok_or_else(page_error)?;
+    let raws = data["results"]
+        .as_array()
+        .filter(|r| r.len() <= 100)
+        .ok_or_else(page_error)?;
+    if data["eresult"] != 1
+        || ["current_page", "total_pages", "total_count"]
+            .iter()
+            .any(|key| data[key].as_i64().is_none())
+        || raws
+            .iter()
+            .any(|r| !r["publishedfileid"].as_str().is_some_and(id) || r["consumer_appid"] != 550)
+    {
+        return Err(page_error());
+    }
+    let authors = queries
+        .iter()
+        .filter(|q| q["queryKey"][0] == "PlayerLinkDetails")
+        .filter_map(|q| {
+            let p = &q["state"]["data"]["public_data"];
+            Some((
+                p["steamid"].as_str()?.into(),
+                p["persona_name"].as_str()?.into(),
+            ))
+        })
+        .collect();
+    Ok(Page {
+        raws: raws.clone(),
+        authors,
+        page: data["current_page"].clone(),
+        total_pages: json!(data["total_pages"].as_i64().unwrap_or(1).clamp(1, 1000)),
+        total: data["total_count"].clone(),
+    })
+}
+
+pub(super) fn asset_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw)
+        .map_err(|_| Error::new("download_unavailable", "该条目尚未提供可用的官方下载地址。"))?;
+    let host = url.host_str().unwrap_or_default();
+    let cloud = host
+        .strip_prefix("cloud-")
+        .and_then(|h| h.strip_suffix(".steamusercontent.com"))
+        .is_some_and(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_digit()));
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !cloud && !workshop_network::ASSET_HOSTS.contains(&host)
+    {
+        return Err(Error::new(
+            "download_origin",
+            "下载地址来源需要核实，请通过 Steam 打开该条目。",
+        ));
+    }
+    Ok(url)
+}
+fn description(text: &Value) -> String {
+    static URL: OnceLock<Regex> = OnceLock::new();
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    static GAP: OnceLock<Regex> = OnceLock::new();
+    // JavaScript's limit is measured in UTF-16 code units.
+    let text =
+        String::from_utf16_lossy(&string(text).encode_utf16().take(60000).collect::<Vec<_>>());
+    let urls =
+        URL.get_or_init(|| Regex::new(r"(?is)\[url=([^\]]+)\](.*?)\[/url\]").expect("URL markup"));
+    let tags = TAG.get_or_init(|| Regex::new(r"(?i)\[(?:/?(?:h[1-6]|b|i|u|strike|spoiler|quote|code|list|olist|table|tr|td|th|previewyoutube|img)(?:=[^\]]*)?|\*)\]").expect("BBCode tags"));
+    let gaps = GAP.get_or_init(|| Regex::new(r"\n{3,}").expect("line gap"));
+    gaps.replace_all(
+        &tags.replace_all(&urls.replace_all(&text, "$2 ($1)"), "\n"),
+        "\n\n",
+    )
+    .trim()
+    .into()
+}
+fn describe(raw: &Value, known: &HashSet<String>) -> Value {
+    let item_id = string(&raw["publishedfileid"]);
+    let size = number(&raw["file_size"]);
+    let app = number(&raw["consumer_app_id"]);
+    let kind = if number(&raw["file_type"]) == 2.0 {
+        "collection"
+    } else {
+        "item"
+    };
+    let updated = number(&raw["time_updated"]);
+    let timestamp = if updated != 0.0 {
+        chrono::DateTime::from_timestamp_millis((updated * 1000.0) as i64)
+            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut item = json!({"id":item_id,"kind":kind,"appId":app,"title":raw.get("title").filter(|v| !v.is_null()).map(string).unwrap_or_else(|| item_id.clone()),
+        "author":string(&raw["creator"]),"sizeBytes":if size.is_finite() && size.fract() == 0.0 && size.abs() <= 9007199254740991.0 {size} else {0.0},
+        "preview":null,"updatedAt":timestamp,"inLibrary":known.contains(&item_id),"downloadable":false,"workshopUrl":format!("https://steamcommunity.com/sharedfiles/filedetails/?id={item_id}")});
+    let reason = if raw["result"] != 1 {
+        Some((
+            "条目已移除、私密或当前访问受限，请在 Steam 查看。".into(),
+            true,
+        ))
+    } else if app != 550.0 {
+        Some(("请选择 Left 4 Dead 2（550）的工坊条目。".into(), true))
+    } else if kind == "collection" {
+        Some(("请选择合集里的具体条目。".into(), false))
+    } else if known.contains(&item_id) {
+        Some(("此条目已在库中。".into(), false))
+    } else if size > MAX_DOWNLOAD {
+        Some(("单项下载超过 8 GiB 限制。".into(), false))
+    } else {
+        match asset_url(raw["file_url"].as_str().unwrap_or_default()) {
+            Ok(_) => {
+                item["downloadable"] = json!(true);
+                None
+            }
+            Err(e) => Some((e.message, false)),
+        }
+    };
+    if let Some((reason, error)) = reason {
+        item["reason"] = json!(reason);
+        if error {
+            item["error"] = item["reason"].clone();
+        }
+    }
+    item
+}
+fn tags(raw: &Value) -> Value {
+    json!(raw["tags"]
+        .as_array()
+        .map(|tags| tags
+            .iter()
+            .take(30)
+            .map(|t| string(&t["tag"]))
+            .collect::<Vec<_>>())
+        .unwrap_or_default())
+}
+
+#[derive(Default)]
+struct Cache {
+    pages: VecDeque<(String, Instant, Page)>,
+    metadata: VecDeque<(String, Value)>,
+    previews: VecDeque<(String, Value)>,
+}
+#[derive(Default)]
+pub struct Workshop {
+    cache: Mutex<Cache>,
+    network: Network,
+}
+
+impl Workshop {
+    pub(super) fn download_asset(
+        &self,
+        url: &str,
+        target: &Path,
+        limit: u64,
+        network: &Value,
+        ctx: &Context,
+    ) -> Result<u64> {
+        let url = asset_url(url)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(cancellable(
+            async {
+                let response =
+                    asset_response(&self.network, url, network, Duration::from_secs(180), true)
+                        .await?;
+                if !response.status().is_success() {
+                    return Err(Error::new(
+                        "workshop_http",
+                        format!("附件下载失败（HTTP {}）。", response.status().as_u16()),
+                    ));
+                }
+                let total = response.content_length();
+                if total.is_some_and(|n| n > limit) {
+                    return Err(Error::new("source_limit", "附件超过下载限制。"));
+                }
+                transfer(response, target, &Value::Null, total, limit, ctx).await
+            },
+            ctx,
+        ))
+    }
+    fn remember(&self, raw: &Value) -> Result<()> {
+        let id = string(&raw["publishedfileid"]);
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?;
+        cache.metadata.retain(|(key, _)| *key != id);
+        cache.metadata.push_back((id, raw.clone()));
+        while cache.metadata.len() > 300 {
+            cache.metadata.pop_front();
+        }
+        Ok(())
+    }
+    fn browse_data(&self, page: &Page, known: &HashSet<String>, url: &str) -> Result<Value> {
+        let mut items = Vec::new();
+        for raw in &page.raws {
+            let mut normalized = raw.clone();
+            normalized["result"] = json!(1);
+            normalized["consumer_app_id"] = raw["consumer_appid"].clone();
+            self.remember(&normalized)?;
+            let mut item = describe(&normalized, known);
+            item["authorName"] = json!(page
+                .authors
+                .get(&string(&raw["creator"]))
+                .cloned()
+                .unwrap_or_default());
+            item["description"] = json!(description(&raw["short_description"]));
+            item["tags"] = tags(raw);
+            item["subscriptions"] = json!(number(&raw["subscriptions"]));
+            item["childCount"] = json!(number(&raw["num_children"]));
+            item["hasPreview"] = json!(!string(&raw["preview_url"]).is_empty());
+            items.push(item);
+        }
+        Ok(
+            json!({"items":items,"page":page.page,"totalPages":page.total_pages,"total":page.total,"workshopUrl":url}),
+        )
+    }
+    pub fn call(&self, command: &str, p: &Value, ctx: &Context) -> Result<Value> {
+        ctx.check()?;
+        let known: HashSet<_> = p["known"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        match command {
+            "workshop-network-status" => {
+                return Ok(self.network.status(&Config::parse(&p["network"])?))
+            }
+            "workshop-browse-url" => return Ok(json!({"url":browse_url(&p["params"])?.as_str()})),
+            "workshop-browse-data" => {
+                return self.browse_data(
+                    &parse_browse(p["html"].as_str().unwrap_or_default())?,
+                    &known,
+                    browse_url(&p["params"])?.as_str(),
+                )
+            }
+            "workshop-describe" => return Ok(describe(&p["raw"], &known)),
+            "workshop-description" => return Ok(json!({"text":description(&p["value"])})),
+            "workshop-cache" => {
+                let mut cache = self
+                    .cache
+                    .lock()
+                    .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?;
+                let bytes = cache
+                    .previews
+                    .iter()
+                    .map(|(key, v)| key.len() + v.to_string().len())
+                    .sum::<usize>();
+                if p["clear"] == true {
+                    cache.previews.clear();
+                }
+                return Ok(json!({"bytes":bytes}));
+            }
+            "workshop-download-verify" => {
+                let stage = Stage::open(
+                    Path::new(p["stage"].as_str().unwrap_or_default()),
+                    p["taskId"].as_str().unwrap_or_default(),
+                )?;
+                let file = stage.path.join("mod.vpk");
+                verify_download(&file, ctx)?;
+                return Ok(
+                    json!({"stamp":mod_files::full_stamp(&file)?,"done":fs::metadata(&file)?.len()}),
+                );
+            }
+            _ => {}
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| Error::new("workshop_network", e.to_string()))?;
+        runtime.block_on(cancellable(self.run(command, p, &known, ctx), ctx))
+    }
+    async fn run(
+        &self,
+        command: &str,
+        p: &Value,
+        known: &HashSet<String>,
+        ctx: &Context,
+    ) -> Result<Value> {
+        match command {
+            "workshop-network-select" => {
+                self.network
+                    .select(&Config::parse(&p["network"])?, p["refresh"] == true)
+                    .await
+            }
+            "workshop-network-candidates" => {
+                let (items, warning) = self
+                    .network
+                    .candidates(&Config::parse(&p["network"])?)
+                    .await;
+                Ok(json!({"items":items,"warning":warning}))
+            }
+            "workshop-network-check" => {
+                let config = Config::parse(&p["network"])?;
+                let started = Instant::now();
+                let raw = if config.enabled {
+                    let data = workshop_network::metadata(
+                        &config,
+                        "list",
+                        &[
+                            ("page", "1".into()),
+                            ("sort", "trend".into()),
+                            ("filetype", "0".into()),
+                        ],
+                    )
+                    .await?;
+                    accelerated_page(&data, &json!({}))?;
+                    true
+                } else {
+                    let bytes = http_body(
+                        browse_url(&json!({}))?,
+                        None,
+                        4 * 1024 * 1024,
+                        &p["network"],
+                        Duration::from_secs(20),
+                    )
+                    .await?;
+                    parse_browse(&String::from_utf8_lossy(&bytes)).is_ok()
+                };
+                if !raw {
+                    return Err(Error::new("workshop_response", "工坊线路返回的数据无效。"));
+                }
+                Ok(
+                    json!({"ok":true,"elapsedMs":started.elapsed().as_millis(),"route":if config.enabled {config.api_line.as_str()} else {"system"}}),
+                )
+            }
+            "workshop-browse" => {
+                let url = browse_url(&p["params"])?;
+                let config = Config::parse(&p["network"])?;
+                let key = format!("{}:{}", serde_json::to_string(&config)?, url);
+                let cached = self
+                    .cache
+                    .lock()
+                    .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?
+                    .pages
+                    .iter()
+                    .find(|(cached, at, _)| {
+                        cached == &key && at.elapsed() < Duration::from_secs(120)
+                    })
+                    .map(|(_, _, page)| page.clone());
+                let page = if let Some(page) = cached {
+                    page
+                } else {
+                    let page = if config.enabled && p["params"]["sort"] != "lastupdated" {
+                        let data = workshop_network::metadata(
+                            &config,
+                            "list",
+                            &accelerated_query(&p["params"]),
+                        )
+                        .await?;
+                        accelerated_page(&data, &p["params"])?
+                    } else {
+                        let html = http_body(
+                            url.clone(),
+                            None,
+                            4 * 1024 * 1024,
+                            &p["network"],
+                            Duration::from_secs(20),
+                        )
+                        .await?;
+                        parse_browse(&String::from_utf8_lossy(&html))?
+                    };
+                    let mut cache = self
+                        .cache
+                        .lock()
+                        .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?;
+                    cache.pages.retain(|(cached, _, _)| cached != &key);
+                    cache.pages.push_back((key, Instant::now(), page.clone()));
+                    while cache.pages.len() > 10 {
+                        cache.pages.pop_front();
+                    }
+                    page
+                };
+                self.browse_data(&page, known, url.as_str())
+            }
+            "workshop-api" => {
+                let ids = ids(&p["ids"])?;
+                self.api(
+                    p["method"].as_str().unwrap_or_default(),
+                    &ids,
+                    &p["network"],
+                )
+                .await
+            }
+            "workshop-detail" => {
+                let item_id = p["id"]
+                    .as_str()
+                    .filter(|s| id(s))
+                    .ok_or_else(|| Error::new("invalid_argument", "工坊 ID 无效。"))?;
+                let raws = self
+                    .api("GetPublishedFileDetails", &[item_id.into()], &p["network"])
+                    .await?;
+                let raw = raws
+                    .as_array()
+                    .expect("API results")
+                    .iter()
+                    .find(|raw| string(&raw["publishedfileid"]) == item_id)
+                    .cloned()
+                    .unwrap_or_else(|| json!({"publishedfileid":item_id,"result":9}));
+                let mut item = describe(&raw, known);
+                self.remember(&raw)?;
+                if item["kind"] == "collection" && item.get("error").is_none() {
+                    let results = self
+                        .api("GetCollectionDetails", &[item_id.into()], &p["network"])
+                        .await?;
+                    let collection = &results[0];
+                    if collection["result"] != 1 {
+                        return Err(Error::new(
+                            "workshop_collection",
+                            "合集内容读取失败，请重试。",
+                        ));
+                    }
+                    item["children"] = json!(children(collection, false));
+                }
+                item["description"] = json!(description(&raw["description"]));
+                item["tags"] = tags(&raw);
+                item["hasPreview"] = json!(!string(&raw["preview_url"]).is_empty());
+                Ok(item)
+            }
+            "workshop-preview" => {
+                let item_id = p["id"]
+                    .as_str()
+                    .filter(|s| id(s))
+                    .ok_or_else(|| Error::new("invalid_argument", "工坊 ID 无效。"))?;
+                let size = p
+                    .get("size")
+                    .map_or(Some("detail"), Value::as_str)
+                    .filter(|s| ["card", "detail"].contains(s))
+                    .ok_or_else(|| Error::new("invalid_argument", "工坊预览尺寸无效。"))?;
+                self.thumbnail(item_id, size, &p["network"]).await
+            }
+            "workshop-download-stage" => self.download(p, known, ctx).await,
+            "workshop-resolve" => tokio::time::timeout(
+                Duration::from_secs(45),
+                self.resolve(&ids(&p["ids"])?, known, &p["network"], ctx),
+            )
+            .await
+            .map_err(|_| Error::new("workshop_network", "合集读取超时，请重试。"))?,
+            _ => Err(Error::new(
+                "unknown_command",
+                format!("未知工坊命令：{command}"),
+            )),
+        }
+    }
+    async fn api(&self, method: &str, ids: &[String], network: &Value) -> Result<Value> {
+        let collection = match method {
+            "GetCollectionDetails" => true,
+            "GetPublishedFileDetails" => false,
+            _ => return Err(Error::new("invalid_argument", "未知工坊 API。")),
+        };
+        let config = Config::parse(network)?;
+        if config.enabled {
+            let rows = workshop_network::details(&config, ids, collection).await?;
+            if !collection {
+                for raw in rows.as_array().expect("API rows") {
+                    self.remember(raw)?;
+                }
+            }
+            return Ok(rows);
+        }
+        let mut pairs = vec![(
+            if collection {
+                "collectioncount"
+            } else {
+                "itemcount"
+            }
+            .to_owned(),
+            ids.len().to_string(),
+        )];
+        pairs.extend(
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| (format!("publishedfileids[{i}]"), id.clone())),
+        );
+        let url = Url::parse(&format!(
+            "https://api.steampowered.com/ISteamRemoteStorage/{method}/v1/"
+        ))
+        .expect("Steam API");
+        let bytes = http_body(
+            url,
+            Some(pairs),
+            8 * 1024 * 1024,
+            network,
+            Duration::from_secs(15),
+        )
+        .await?;
+        let data: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| Error::new("workshop_response", "Steam 返回的条目数据需要检查。"))?;
+        let results = data["response"][if collection {
+            "collectiondetails"
+        } else {
+            "publishedfiledetails"
+        }]
+        .as_array()
+        .ok_or_else(|| Error::new("workshop_response", "Steam 返回的条目数据需要检查。"))?;
+        if !collection {
+            for raw in results {
+                self.remember(raw)?;
+            }
+        }
+        Ok(json!(results))
+    }
+    async fn thumbnail(&self, item_id: &str, size: &str, network: &Value) -> Result<Value> {
+        let raw = self
+            .cache
+            .lock()
+            .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?
+            .metadata
+            .iter()
+            .find(|(id, _)| id == item_id)
+            .map(|(_, raw)| raw.clone());
+        let raw = match raw {
+            Some(raw) => raw,
+            None => self
+                .api("GetPublishedFileDetails", &[item_id.into()], network)
+                .await?[0]
+                .clone(),
+        };
+        if raw["result"] != 1
+            || number(&raw["consumer_app_id"]) != 550.0
+            || string(&raw["preview_url"]).is_empty()
+        {
+            return Ok(json!({"dataUrl":null}));
+        }
+        self.remember(&raw)?;
+        let mut url = asset_url(&string(&raw["preview_url"]))?;
+        let (width, height) = if size == "card" {
+            (320, 200)
+        } else {
+            (640, 480)
+        };
+        for (key, value) in [
+            ("ima", "fit".into()),
+            ("impolicy", "Letterbox".into()),
+            ("imcolor", "#000000".into()),
+            ("imw", width.to_string()),
+            ("imh", height.to_string()),
+            ("letterbox", "false".into()),
+        ] {
+            let pairs: Vec<_> = url
+                .query_pairs()
+                .filter(|(k, _)| k != key)
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            url.set_query(None);
+            url.query_pairs_mut()
+                .extend_pairs(pairs)
+                .append_pair(key, &value);
+        }
+        let key = url.to_string();
+        if let Some(cached) = self
+            .cache
+            .lock()
+            .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?
+            .previews
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+        {
+            return Ok(cached);
+        }
+        let bytes = asset_body(
+            &self.network,
+            url,
+            if size == "card" {
+                1024 * 1024
+            } else {
+                12 * 1024 * 1024
+            },
+            network,
+            Duration::from_secs(15),
+        )
+        .await;
+        let value = match bytes {
+            Err(e) if size == "card" && e.code == "response_too_large" => {
+                json!({"dataUrl":null,"detailOnly":true})
+            }
+            Err(e) => return Err(e),
+            Ok(bytes) => json!({"dataUrl":jpeg_thumbnail(&bytes,width,height)}),
+        };
+        if !value["dataUrl"].is_null() || value["detailOnly"] == true {
+            let mut cache = self
+                .cache
+                .lock()
+                .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?;
+            cache.previews.retain(|(k, _)| *k != key);
+            cache.previews.push_back((key, value.clone()));
+            while cache.previews.len() > 32
+                || cache
+                    .previews
+                    .iter()
+                    .map(|(_, v)| v["dataUrl"].as_str().map_or(0, str::len))
+                    .sum::<usize>()
+                    > 24 * 1024 * 1024
+            {
+                cache.previews.pop_front();
+            }
+        }
+        Ok(value)
+    }
+    async fn download(&self, p: &Value, known: &HashSet<String>, ctx: &Context) -> Result<Value> {
+        let item_id = p["id"]
+            .as_str()
+            .filter(|s| id(s))
+            .ok_or_else(|| Error::new("invalid_argument", "工坊 ID 无效。"))?;
+        let raws = self
+            .api("GetPublishedFileDetails", &[item_id.into()], &p["network"])
+            .await?;
+        let raw = raws
+            .as_array()
+            .expect("API results")
+            .iter()
+            .find(|raw| string(&raw["publishedfileid"]) == item_id)
+            .ok_or_else(|| Error::new("workshop_missing", "工坊条目已不存在。"))?;
+        let item = describe(raw, known);
+        if item["downloadable"] != true {
+            return Err(Error::new(
+                if item["inLibrary"] == true {
+                    "already_in_library"
+                } else {
+                    "download_unavailable"
+                },
+                string(&item["reason"]),
+            ));
+        }
+        let root = Path::new(
+            p["gameRoot"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error::new("game_root_required", "请先选择游戏目录。"))?,
+        );
+        let root = dunce::canonicalize(mod_files::directory(root, false, false)?)?;
+        let content = mod_files::directory(&root.join("left4dead2"), false, false)?;
+        let base = mod_files::directory(&mod_files::game_folder(&content, "library"), true, false)?;
+        let task_id = p["taskId"].as_str().unwrap_or_default();
+        let mut stage = DownloadStage {
+            stage: Stage::create(&base, task_id, "download")?,
+            keep: false,
+        };
+        let response = asset_response(
+            &self.network,
+            asset_url(&string(&raw["file_url"]))?,
+            &p["network"],
+            Duration::from_secs(30 * 60),
+            true,
+        )
+        .await?;
+        if !response.status().is_success() {
+            return Err(Error::new(
+                "workshop_http",
+                format!("下载失败（HTTP {}）。", response.status().as_u16()),
+            ));
+        }
+        let length = response.content_length().unwrap_or_default();
+        if length > MAX_DOWNLOAD as u64 {
+            return Err(Error::new("resource_too_large", "下载超过 8 GiB 限制。"));
+        }
+        let recorded = number(&item["sizeBytes"]) as u64;
+        let total = if recorded > 0 {
+            Some(recorded)
+        } else if length > 0 {
+            Some(length)
+        } else {
+            None
+        };
+        let file = stage.stage.path.join("mod.vpk");
+        let done = transfer(
+            response,
+            &file,
+            &item["title"],
+            total,
+            MAX_DOWNLOAD as u64,
+            ctx,
+        )
+        .await?;
+        ctx.report(json!({"state":"verifying","done":0}));
+        verify_download(&file, ctx)?;
+        if !string(&raw["preview_url"]).is_empty() {
+            if let Ok(preview) = self.thumbnail(item_id, "detail", &p["network"]).await {
+                if let Some(value) = preview["dataUrl"]
+                    .as_str()
+                    .and_then(|s| s.split_once(',').map(|(_, b)| b))
+                {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(value) {
+                        mod_files::create_bytes(&stage.stage.path.join("mod.jpg"), &bytes)?;
+                    }
+                }
+            }
+            ctx.check()?;
+        }
+        let stamp = mod_files::full_stamp(&file)?;
+        ctx.check()?;
+        stage.keep = true;
+        Ok(
+            json!({"stage":stage.stage.path,"item":item,"done":done,"total":done,"unit":"bytes","stamp":stamp}),
+        )
+    }
+    async fn resolve(
+        &self,
+        requested: &[String],
+        known: &HashSet<String>,
+        network: &Value,
+        ctx: &Context,
+    ) -> Result<Value> {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut pending: VecDeque<_> = requested.iter().cloned().collect();
+        let mut visited = HashSet::new();
+        let mut items = Vec::new();
+        while !pending.is_empty() {
+            ctx.check()?;
+            if Instant::now() >= deadline {
+                return Err(Error::new("workshop_network", "合集读取超时，请重试。"));
+            }
+            let mut batch = Vec::new();
+            for _ in 0..50 {
+                if let Some(id) = pending.pop_front() {
+                    if visited.insert(id.clone()) {
+                        batch.push(id);
+                    }
+                } else {
+                    break;
+                }
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            let raws = self.api("GetPublishedFileDetails", &batch, network).await?;
+            for item_id in batch {
+                ctx.check()?;
+                let raw = raws
+                    .as_array()
+                    .expect("API results")
+                    .iter()
+                    .find(|raw| string(&raw["publishedfileid"]) == item_id)
+                    .cloned()
+                    .unwrap_or_else(|| json!({"publishedfileid":item_id,"result":9}));
+                let mut item = describe(&raw, known);
+                if item["kind"] == "collection" && item.get("error").is_none() {
+                    let results = self
+                        .api(
+                            "GetCollectionDetails",
+                            std::slice::from_ref(&item_id),
+                            network,
+                        )
+                        .await?;
+                    let collection = &results[0];
+                    if collection["result"] != 1 {
+                        item["error"] = json!("合集内容暂时读取失败。");
+                        items.push(item);
+                        continue;
+                    }
+                    let children = children(collection, true);
+                    let unseen: Vec<_> = children
+                        .iter()
+                        .filter(|id| !visited.contains(*id) && !pending.contains(*id))
+                        .cloned()
+                        .collect();
+                    if visited.len() + pending.len() + unseen.len() > 1000 {
+                        return Err(Error::new(
+                            "collection_too_large",
+                            "展开条目超过 1000 个，请选择更小的合集。",
+                        ));
+                    }
+                    pending.extend(unseen);
+                    item["children"] = json!(children);
+                }
+                if requested.iter().take(16).any(|id| *id == item_id)
+                    && !string(&raw["preview_url"]).is_empty()
+                {
+                    if let Ok(url) = asset_url(&string(&raw["preview_url"])) {
+                        if let Ok(bytes) = asset_body(
+                            &self.network,
+                            url,
+                            2 * 1024 * 1024,
+                            network,
+                            Duration::from_secs(5),
+                        )
+                        .await
+                        {
+                            let mime = if bytes.starts_with(&[0xff, 0xd8]) {
+                                Some("image/jpeg")
+                            } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                                Some("image/png")
+                            } else {
+                                None
+                            };
+                            if let Some(mime) = mime {
+                                item["preview"] = json!(format!(
+                                    "data:{mime};base64,{}",
+                                    base64::engine::general_purpose::STANDARD.encode(&bytes)
+                                ));
+                            }
+                        }
+                    }
+                }
+                items.push(item);
+            }
+        }
+        Ok(json!({"items":items}))
+    }
+}
+
+fn children(raw: &Value, unique: bool) -> Vec<String> {
+    let mut seen = HashSet::new();
+    raw["children"]
+        .as_array()
+        .map(|children| {
+            children
+                .iter()
+                .map(|c| string(&c["publishedfileid"]))
+                .filter(|s| id(s) && (!unique || seen.insert(s.clone())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+async fn transfer(
+    mut response: reqwest::Response,
+    file: &Path,
+    title: &Value,
+    total: Option<u64>,
+    limit: u64,
+    ctx: &Context,
+) -> Result<u64> {
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file)?;
+    let mut done = 0u64;
+    let start = Instant::now();
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        if done + chunk.len() as u64 > limit
+            || total.is_some_and(|total| done + chunk.len() as u64 > total)
+        {
+            return Err(Error::new(
+                "download_size",
+                "下载大小与工坊记录不符，请刷新后重试。",
+            ));
+        }
+        let mut offset = 0;
+        while offset < chunk.len() {
+            let n = ctx
+                .take_bytes((chunk.len() - offset).min(256 * 1024))
+                .await?;
+            output.write_all(&chunk[offset..offset + n])?;
+            offset += n;
+            done += n as u64;
+            ctx.report(json!({"title":title,"state":"running","done":done,"total":total,"unit":"bytes",
+                "bytesPerSecond":(done as f64/start.elapsed().as_secs_f64().max(0.001)).round() as u64}));
+        }
+    }
+    output.sync_all()?;
+    if done == 0 || total.is_some_and(|total| done != total) {
+        return Err(Error::new("download_size", "下载文件长度不完整，请重试。"));
+    }
+    Ok(done)
+}
+struct DownloadStage {
+    stage: Stage,
+    keep: bool,
+}
+impl Drop for DownloadStage {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = self.stage.clean();
+        }
+    }
+}
+fn verify_download(file: &Path, ctx: &Context) -> Result<()> {
+    let vpk = Vpk::open(file)?;
+    let total = vpk.entries().map(|(_, entry)| entry.size).sum::<u64>();
+    let mut done = 0;
+    for (_, entry) in vpk.entries() {
+        let base = done;
+        done += entry.copy_to(&mut std::io::sink(), ctx, true, |n| {
+            ctx.report(json!({"done":base+n,"total":total,"unit":"bytes"}))
+        })?;
+    }
+    vpk.validate_unchanged()
+}
+fn client_builder(network: &Value) -> Result<reqwest::ClientBuilder> {
+    Ok(workshop_network::client_builder(&Config::parse(network)?))
+}
+fn client(network: &Value, timeout: Duration) -> Result<Client> {
+    client_builder(network)?
+        .timeout(timeout)
+        .build()
+        .map_err(|e| Error::new("workshop_network", e.to_string()))
+}
+fn network_error(_: reqwest::Error) -> Error {
+    Error::new(
+        "workshop_network",
+        "连接 Steam 创意工坊超时或中断，请检查网络和系统代理后重试。",
+    )
+}
+async fn cancellable<T>(
+    work: impl std::future::Future<Output = Result<T>>,
+    ctx: &Context,
+) -> Result<T> {
+    ctx.check()?;
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            _ = tokio::time::sleep(Duration::from_millis(25)) => ctx.check()?,
+        }
+    }
+}
+async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    if !response.status().is_success() {
+        return Err(Error::new(
+            "workshop_http",
+            format!(
+                "Steam 请求失败（HTTP {}），请稍后重试。",
+                response.status().as_u16()
+            ),
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(Error::new(
+            "response_too_large",
+            "Steam 返回的数据超过限制。",
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(Error::new(
+                "response_too_large",
+                "Steam 返回的数据超过限制。",
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+async fn http_body(
+    url: Url,
+    form: Option<Vec<(String, String)>>,
+    limit: usize,
+    network: &Value,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    let client = client(network, timeout)?;
+    let request = if let Some(form) = form {
+        client.post(url).form(&form)
+    } else {
+        client.get(url)
+    };
+    body(request.send().await.map_err(network_error)?, limit).await
+}
+async fn asset_body(
+    selector: &Network,
+    url: Url,
+    limit: usize,
+    network: &Value,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    body(
+        asset_response(selector, url, network, timeout, false).await?,
+        limit,
+    )
+    .await
+}
+async fn asset_response(
+    selector: &Network,
+    mut url: Url,
+    network: &Value,
+    timeout: Duration,
+    download: bool,
+) -> Result<reqwest::Response> {
+    let builder = selector
+        .asset_builder(&Config::parse(network)?, url.host_str().unwrap_or_default())
+        .await?;
+    let client = if download {
+        builder
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(timeout)
+            .build()
+            .map_err(network_error)?
+    } else {
+        builder.timeout(timeout).build().map_err(network_error)?
+    };
+    for _ in 0..5 {
+        let request = client.get(url.clone());
+        let request = if download {
+            request.header("accept-encoding", "identity")
+        } else {
+            request
+        };
+        let response = request.send().await.map_err(network_error)?;
+        if [301, 302, 303, 307, 308].contains(&response.status().as_u16()) {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| Error::new("download_origin", "Steam 下载跳转缺少目标地址。"))?;
+            url = asset_url(
+                url.join(location)
+                    .map_err(|_| Error::new("download_origin", "Steam 下载跳转地址无效。"))?
+                    .as_str(),
+            )?;
+        } else {
+            return Ok(response);
+        }
+    }
+    Err(Error::new("download_origin", "Steam 下载跳转次数过多。"))
+}
+fn jpeg_thumbnail(bytes: &[u8], width: u32, height: u32) -> Option<String> {
+    let format = image::guess_format(bytes).ok()?;
+    if !matches!(
+        format,
+        image::ImageFormat::Jpeg
+            | image::ImageFormat::Png
+            | image::ImageFormat::Gif
+            | image::ImageFormat::WebP
+    ) {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().ok()?;
+    use image::ImageDecoder;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > 16777216 {
+        return None;
+    }
+    let img = image::DynamicImage::from_decoder(decoder).ok()?;
+    let img = if w > width || h > height {
+        img.resize(width, height, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let mut output = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 80)
+        .encode_image(&img.to_rgb8())
+        .ok()?;
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(output)
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accelerated_pages_preserve_collections_and_fifty_item_pagination() {
+        let params = json!({"page":2,"kind":"collection","sort":"mostrecent","tag":"Map"});
+        let query = accelerated_query(&params);
+        assert!(query.contains(&("filetype", "1".into())));
+        assert!(query.contains(&("sort", "recent".into())));
+        let raw = json!({"publishedfileid":"123","consumer_appid":550,"file_type":2,"result":1,"num_children":7,"file_description":"collection","title":"Maps"});
+        let page = accelerated_page(
+            &json!({"response":{"total":101,"publishedfiledetails":[raw]}}),
+            &params,
+        )
+        .unwrap();
+        let reply = Workshop::default()
+            .browse_data(&page, &HashSet::new(), "https://steamcommunity.com/")
+            .unwrap();
+        assert_eq!(reply["totalPages"], 3);
+        assert_eq!(reply["page"], 2);
+        assert_eq!(reply["items"][0]["kind"], "collection");
+        assert_eq!(reply["items"][0]["childCount"], 7.0);
+        assert_eq!(reply["items"][0]["description"], "collection");
+        assert_eq!(reply["items"][0]["downloadable"], false);
+        assert!(accelerated_page(&json!({"error":"unavailable"}), &params).is_err());
+    }
+    #[test]
+    fn streamed_download_obeys_shared_budget_and_cancellation_cleans_owned_stage() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::{atomic::Ordering, Arc},
+        };
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("keep.txt"), b"keep").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for cancel in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).unwrap() > 0);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                    )
+                    .unwrap();
+            });
+            let stage = DownloadStage {
+                stage: Stage::create(root.path(), &uuid::Uuid::new_v4().to_string(), "download")
+                    .unwrap(),
+                keep: false,
+            };
+            let mut ctx = Context::default();
+            let rate = Arc::new(crate::tasks::Bandwidth::default());
+            rate.set(20).unwrap();
+            ctx.rate = Some(rate);
+            let grants = ctx.clone();
+            ctx.progress = Some(Arc::new(move |event| {
+                if cancel && event["done"].as_u64().unwrap_or_default() >= 2 {
+                    grants.cancelled.store(true, Ordering::Release);
+                }
+            }));
+            let result = runtime.block_on(async {
+                let response = client(&Value::Null, Duration::from_secs(5))
+                    .unwrap()
+                    .get(url)
+                    .send()
+                    .await
+                    .unwrap();
+                transfer(
+                    response,
+                    &stage.stage.path.join("mod.vpk"),
+                    &json!("test"),
+                    Some(5),
+                    MAX_DOWNLOAD as u64,
+                    &ctx,
+                )
+                .await
+            });
+            if cancel {
+                assert_eq!(result.unwrap_err().code, "operation_canceled");
+            } else {
+                assert_eq!(result.unwrap(), 5);
+                assert_eq!(
+                    fs::read(stage.stage.path.join("mod.vpk")).unwrap(),
+                    b"hello"
+                );
+            }
+            drop(stage);
+            server.join().unwrap();
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+        assert_eq!(fs::read(root.path().join("keep.txt")).unwrap(), b"keep");
+    }
+    #[test]
+    fn static_preview_has_bounded_dimensions_and_jpeg_output() {
+        let rgb = image::RgbImage::from_pixel(800, 600, image::Rgb([170, 170, 170]));
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let detail = jpeg_thumbnail(png.get_ref(), 640, 480).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(detail.split_once(',').unwrap().1)
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (640, 480));
+        assert!(jpeg_thumbnail(b"<script>remote code</script>", 320, 200).is_none());
+    }
+
+    #[test]
+    fn cancellation_drops_stalled_http_and_body_limits_prevent_overallocation() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::atomic::Ordering,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 50000000\r\n\r\n")
+                .unwrap();
+        });
+        let error = runtime
+            .block_on(http_body(
+                url,
+                None,
+                1024,
+                &Value::Null,
+                Duration::from_secs(5),
+            ))
+            .unwrap_err();
+        assert_eq!(error.code, "response_too_large");
+        server.join().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let ctx = Context::default();
+        let cancelled = ctx.cancelled.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+                .unwrap();
+            cancelled.store(true, Ordering::Release);
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_eq!(socket.read(&mut request).unwrap(), 0);
+        });
+        let started = Instant::now();
+        let error = runtime
+            .block_on(cancellable(
+                http_body(url, None, 1024, &Value::Null, Duration::from_secs(10)),
+                &ctx,
+            ))
+            .unwrap_err();
+        assert_eq!(error.code, "operation_canceled");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(runtime);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_untrusted_asset_hosts_and_keeps_remote_titles_as_data() {
+        for url in [
+            "http://cdn.steamusercontent.com/x",
+            "https://127.0.0.1/x",
+            "https://images.steamusercontent.com.evil.test/x",
+            "https://user@images.steamusercontent.com/x",
+            "https://images.steamusercontent.com:444/x",
+        ] {
+            assert!(asset_url(url).is_err());
+        }
+        let raw = json!({"publishedfileid":"123","result":1,"consumer_app_id":550,"title":"<script>title</script>","file_url":"https://cdn.steamusercontent.com/ugc/item","file_size":"100"});
+        assert_eq!(
+            describe(&raw, &HashSet::new())["title"],
+            "<script>title</script>"
+        );
+        assert_eq!(
+            describe(&raw, &HashSet::from(["123".into()]))["downloadable"],
+            false
+        );
+        assert_eq!(
+            description(&json!("[b]介绍[/b]\n[url=https://example.com]来源[/url]")),
+            "介绍\n\n来源 (https://example.com)"
+        );
+    }
+}

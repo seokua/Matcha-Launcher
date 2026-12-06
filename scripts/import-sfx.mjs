@@ -1,6 +1,6 @@
-#!/usr/bin/env node
-// 把下载好的音效自动改名放进 public/sfx/。
-// 用法：npm run sfx:import -- <目录1> [目录2 ...]   （不传则扫描 ~/Downloads）
+#!/usr/bin/env bun
+// 把下载好的音效自动改名放进 assets/web/sfx/。
+// 用法：bun run sfx:import -- <目录1> [目录2 ...]   （不传则扫描 ~/Downloads）
 // - Kenney 素材按文件名匹配（如 click3.ogg、tick_001.ogg），压缩包请先解压
 // - Freesound 素材按文件名开头的编号匹配（如 697057__inmotionaudio__xxx.wav）
 
@@ -10,7 +10,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = join(ROOT, 'public', 'sfx');
+const OUT = join(ROOT, 'assets', 'web', 'sfx');
 const EXTS = new Set(['.ogg', '.mp3', '.wav', '.flac']);
 
 /** 目标 → 候选来源（按顺序取第一个找到的） */
@@ -20,12 +20,6 @@ const TARGETS = {
   'ui/tab': [{ kenney: 'switch7' }],
   'ui/toggle-on': [{ kenney: 'toggle_001' }],
   'ui/toggle-off': [{ kenney: 'toggle_002' }],
-  'ui/open': [{ kenney: 'open_001' }],
-  'ui/close': [{ kenney: 'close_001' }],
-  'ui/send': [{ kenney: 'drop_002' }],
-  'ui/reply': [{ kenney: 'confirmation_002' }],
-  'ui/approve': [{ kenney: 'confirmation_001' }],
-  'ui/deny': [{ kenney: 'error_004' }],
   'ui/error': [{ kenney: 'error_006' }],
 };
 
@@ -80,5 +74,5 @@ console.log(`\n已导入 ${ok}/${Object.keys(TARGETS).length}（扫描了 ${file
 if (missing.length) {
   console.log('\n未找到：');
   for (const m of missing) console.log(`  - ${m}`);
-  console.log('\n对照 public/sfx/SOURCES.md 补下载；Kenney 压缩包要先解压。');
+  console.log('\n对照 assets/web/sfx/SOURCES.md 补下载；Kenney 压缩包要先解压。');
 }

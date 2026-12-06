@@ -14,4 +14,4 @@ Original Flare persistence namespace; HTTP(S)-only restore; tab ID validation; a
 selection before cap trimming; start-page history reset. The native adapter
 replaces upstream Puppeteer DOM-copy/iframe rendering for live video, logins,
 and downloads. DSH host, editor, workspace files, and review tools are not shipped.
-Pi remains Matcha's assistant. No automatic upstream installation or updates.
+No automatic upstream installation or updates.

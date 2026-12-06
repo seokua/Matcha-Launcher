@@ -26,7 +26,6 @@
       {#if usage.inGameMenu}<span class="fact"><kbd>Ctrl F7</kbd>游戏内设置</span>{/if}
       {#if p.update && p.installed !== false}<span class="tag new">有新版本 v{p.update.version}</span>{:else if sourceHasUpdate(p)}<span class="tag new">来源有新版本</span>{/if}
       {#if trustTier(p) === 'blocked'}<span class="tag bad">已拦截</span>{:else if p.screening?.findings.some(f => f.severity === 'review')}<span class="tag warn">有敏感能力</span>{/if}
-      {#if prov.hasAgent}<span class="tag">茶茶整理</span>{/if}
       {#if prov.hasUser}<span class="tag">手动修改</span>{/if}
   {/snippet}
   {#snippet control()}<DllPluginControl {p} compact/>{/snippet}

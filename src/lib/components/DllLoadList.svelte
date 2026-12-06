@@ -2,7 +2,6 @@
   // 「本地 DLL」：这台机器下次启动（或本局）实际会加载哪些 DLL。
   // 一条宿主一行：左边是宿主（Matcha 加载器 / L4N），右边是它带起来的 DLL。只读，开关在环境条、卡片和 L4N 整包页里。
   import Cpu from '@lucide/svelte/icons/cpu';
-  import { fileLabel } from '../plugins/recorded-dll';
   import Boxes from '@lucide/svelte/icons/boxes';
   import Puzzle from '@lucide/svelte/icons/puzzle';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
@@ -17,27 +16,24 @@
 
   const win = (p: string) => p.replace(/\//g, '\\');
   const base = (p: string) => p.split('\\').pop() ?? p;
-  // 后端 loadStatus 优先；旧服务只有 runtimeState
-  function status(s: DllLoadStatus | undefined, runtimeState: string, error?: string): Status {
+  // 使用当前服务的加载观测
+  function status(s: DllLoadStatus | undefined): Status {
     if (s) return {
       text: s.label,
       tone: s.state === 'loaded' || s.state === 'initialized' ? 'live' : s.state === 'failed' ? 'danger' : s.state === 'pending' ? 'next' : 'muted',
       hint: s.message,
     };
-    if (runtimeState === 'failed' || error) return { text: '加载失败', tone: 'danger', hint: error };
-    if (runtimeState === 'initialized') return { text: '初始化完成', tone: 'live' };
-    if (runtimeState === 'loaded') return { text: '已装载', tone: 'live' };
     return app.game.running ? { text: '待确认', tone: 'muted' } : { text: '下次启动加载', tone: 'next' };
   }
-  const loads = (s: DllLoadStatus | undefined, enabled: boolean, runtimeState: string) =>
-    enabled || ['loaded', 'initialized', 'failed'].includes(s?.state ?? runtimeState);
+  const loads = (s: DllLoadStatus | undefined, enabled: boolean) =>
+    enabled || ['loaded', 'initialized', 'failed'].includes(s?.state ?? '');
 
   const rt = $derived(app.runtime);
   const env = $derived(app.nativeLibraries);
   const dir = $derived(win(rt?.dir || 'bin\\l4p'));
   const next = (running: boolean): Status => running ? { text: '本局使用中', tone: 'live' } : { text: '下次启动加载', tone: 'next' };
 
-  const modules = $derived(app.plugins.filter(p => p.installed !== false && (p.host ?? 'flare') === 'flare'));
+  const modules = $derived(app.plugins.filter(p => p.installed !== false && p.host === 'flare'));
   const subs = $derived(app.l4nPlugins?.plugins ?? []);
 
   const lanes = $derived.by(() => {
@@ -48,11 +44,11 @@
     const runtimeSkipped=clean || (rt?.host==='l4n' && l4nSkipped);
     const hostOk = !!rt?.installed && rt.status !== 'restored';
     const items: Item[] = [];
-    for (const p of modules.filter(p => loads(p.loadStatus, p.enabled, p.runtimeState)).sort((a, b) => a.loadOrder - b.loadOrder))
+    for (const p of modules.filter(p => loads(p.loadStatus, p.enabled)).sort((a, b) => a.loadOrder - b.loadOrder))
       items.push({
         key: p.id, name: p.name, file: base(win(p.file)), path: `${dir}\\plugins\\${p.id}\\${win(p.file)}`, icon: Puzzle,
         note: p.loadRole === 'dependency' ? '依赖' : 'v' + p.version,
-        status: runtimeSkipped && !p.loadStatus?.mapped ? skip : hostOk ? status(p.loadStatus, p.runtimeState, p.error) : { text: '加载器未部署', tone: 'muted' },
+        status: runtimeSkipped && !p.loadStatus?.mapped ? skip : hostOk ? status(p.loadStatus) : { text: '加载器未部署', tone: 'muted' },
       });
     out.push({
       key: 'flare', items, empty: '没有启用的模块',
@@ -62,24 +58,10 @@
     if (env?.l4n.enabled) out.push({
       key: 'l4n', empty: '没有子插件',
       host: { key: 'l4n', name: 'L4N 整包', file: 'left4neko.dll', path: 'bin\\left4neko.dll', note: env.l4n.version ? 'v'+env.l4n.version : '版本待识别', icon: Boxes, status: app.l4nPlugins?.plugins.some(p=>p.loadStatus?.mapped) ? next(true) : clean || l4nSkipped ? skip : app.game.running ? {text:'本局待确认',tone:'muted'} : next(false) },
-      items: subs.filter(p => loads(p.loadStatus, p.enabled, p.runtimeState)).map(p => ({
-        key: p.id, name: p.name, file: base(win(p.entry)), path: win(p.entry), note: '子插件', icon: Puzzle, status: (clean || l4nSkipped) && !p.loadStatus?.mapped ? skip : status(p.loadStatus, p.runtimeState, p.error),
+      items: subs.filter(p => loads(p.loadStatus, p.enabled)).map(p => ({
+        key: p.id, name: p.name, file: base(win(p.entry)), path: win(p.entry), note: '子插件', icon: Puzzle, status: (clean || l4nSkipped) && !p.loadStatus?.mapped ? skip : status(p.loadStatus),
       })),
     });
-    for (const p of app.externalPacks) {
-      if (p.state === 'absent') continue;
-      const entry = p.files.find(f=>f.role==='entry');
-      if (!entry) continue;
-      const item = (f:typeof entry, host:boolean):Item => {
-        const rel = win(f.path), conflict=p.conflicts.some(c=>win(c.path).toLowerCase()===rel.toLowerCase());
-        const text=conflict?'入口重叠':f.mapped?'已装载':f.parked?'入口已暂存':p.control?.enabled===false?'已停用':f.mapped===false?'本局未见加载':fileLabel[f.state];
-        return { key:rel, name:host?p.name:base(rel), file:host?rel:'', note:text, path:rel,
-          unavailable:f.parked || f.state==='missing' || f.state==='unchecked', icon:host?Boxes:Puzzle,
-          status:{text,tone:conflict?'muted':f.mapped?'live':p.control?.enabled===false?'muted':f.state==='match'&&f.mapped===undefined?'ready':'muted',hint:p.launch} };
-      };
-      out.push({key:'record:'+p.id, host:item(entry,true),
-        items:p.files.filter(f=>f!==entry && f.role!=='asset' && /\.dll$/i.test(f.path)).map(f=>item(f,false)),empty:'独立入口'});
-    }
     return out;
   });
 
@@ -88,8 +70,8 @@
   const legend = $derived((['live', 'next', 'ready', 'danger'] as const).map(tone => ({ tone, n: all.filter(i => i.status.tone === tone).length, text: {live:'已装载',next:'下次启动加载',ready:'文件已就位',danger:'加载失败'}[tone] })).filter(x => x.n));
   const off = $derived([
     env && !env.l4n.enabled && env.l4n.installed ? 'L4N 整包' : '',
-    (n => n ? `${n} 个停用的模块` : '')(modules.filter(p => !loads(p.loadStatus, p.enabled, p.runtimeState)).length),
-    (n => n ? `${n} 个停用的 L4N 子插件` : '')(subs.filter(p => !loads(p.loadStatus, p.enabled, p.runtimeState)).length),
+    (n => n ? `${n} 个停用的模块` : '')(modules.filter(p => !loads(p.loadStatus, p.enabled)).length),
+    (n => n ? `${n} 个停用的 L4N 子插件` : '')(subs.filter(p => !loads(p.loadStatus, p.enabled)).length),
   ].filter(Boolean));
 
   const root = $derived(app.game.root?.replace(/[\\/]+$/, '') ?? '');

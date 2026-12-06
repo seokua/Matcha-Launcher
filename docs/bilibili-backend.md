@@ -1,7 +1,7 @@
 # B站 Mod 搜索后端
 
-> 已接入 `DesktopService`，实现位于 `backend/bilibili.mjs`。开发桥接和桌面 JSONL 共用这两个命令，无需连接 Pi 或选择游戏目录。
-> 前端页为 `src/lib/pages/Bilibili.svelte`，客户端为 `src/lib/api/bilibili.ts`；开发预览加 `?mockbili` 使用假数据。连接旧版后端时仍保留「在浏览器里搜」兜底。
+> 原生实现位于 `src-tauri/src/core/bilibili.rs`，Tauri 直接调用 Rust Service，无需选择游戏目录。浏览器开发预览仅用于界面检查，真实操作在桌面执行。
+> 前端页为 `src/lib/pages/Bilibili.svelte`，客户端为 `src/lib/api/bilibili.ts`；开发预览加 `?mockbili` 使用假数据。
 
 ## 分工
 
@@ -72,7 +72,7 @@ interface BiliDetail extends BiliVideo {
 | `bilibili_response` | JSON、字段结构异常或响应超过 4 MiB | 显示数据错误 |
 | 其他 | 网络等 | 显示 message |
 
-置顶评论是可选补充，评论接口失败时仍返回视频详情。读取接口使用现有系统代理适配器，Matcha 的其他服务队列保持独立。
+置顶评论是可选补充，评论接口失败时仍返回视频详情。Rust HTTP 客户端使用系统代理，Matcha 的其他服务队列保持独立。原生取消会中断排队、请求和响应读取，并释放未完成请求记录；失败不会写入缓存。
 
 ## 图片
 
@@ -80,6 +80,7 @@ B站封面（`*.hdslb.com`）有防盗链。前端用 `<img referrerpolicy="no-r
 
 ## 检查与发布
 
-- 针对性离线检查：`node --test backend/tests/bilibili.test.mjs`，覆盖签名固定向量、纯文本、匿名字段白名单、共享限频、缓存、重试上限、短链目标校验、可选评论和服务分发。
-- 2026-11-17 匿名联网检查：`求生之路2 mod` 搜索返回 20 条；首条视频 `BV11DWX6HE4Q` 的详情和置顶评论读取成功。检查使用临时匿名数据目录。
-- 桌面资源清单已包含后端模块及依赖。此实现随下次桌面打包进入发布目录。
+- `bun run rust:test` 包含 `core/bilibili/tests.rs` 中的本地 HTTP 协议检查，覆盖签名固定向量、纯文本、匿名字段白名单、共享限频、缓存、重试上限、短链目标校验、可选评论、响应限制和取消后重试。
+- `bun run desktop:smoke` 验证两个命令通过桌面协调器到达真实 Rust 服务，非法输入在未联网前拒绝。
+- 2026-12-07 使用临时匿名数据目录经真实 Rust 服务验证：`求生之路2 mod` 返回 20 条，首条 `BV17mCwzcEZU` 的详情、简介和置顶评论读取成功；测试结束后清理临时数据。
+- Node B站实现、专用测试、资源映射和直接 HTML 实体依赖已移除。

@@ -29,7 +29,7 @@
     }
     const result = await app.invokePlugin(plugin, action, args);
     if (result !== undefined) {
-      const payload = result && typeof result === 'object' && 'result' in result ? result.result : result;
+      const payload = result;
       reports[action.id] = pluginReport(payload);
       outputs[action.id] = JSON.stringify(result, null, 2);
     }

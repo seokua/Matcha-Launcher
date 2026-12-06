@@ -1,5 +1,5 @@
 import { api, type Snapshot } from '../api';
-import { errorText, pickDirectory, pickVpk } from '../api/bridge';
+import { errorText } from '../api/bridge';
 import type { ActionFeedback, ConfirmExtra } from '../feedback';
 import { mib } from '../format-size';
 import type { Mod, ModMeta, Profile, TrashEntry } from '../types';
@@ -20,16 +20,11 @@ interface FavoriteView {
 }
 
 export class ModFavoritesStore {
-  /** 收藏等跨方案标记；后端未接入 modMeta 前存在本机 */
+  /** 收藏等跨方案标记 */
   modMeta = $state<Record<string, ModMeta>>({});
   favoriteCollections = $state<NonNullable<Snapshot['favoriteCollections']>>([]);
   favoriteRefs = $state<NonNullable<Snapshot['favoriteRefs']>>({});
-  favoriteEntries = $derived.by(() => [
-    ...this.host.mods.filter(m => !!this.modMeta[m.id]?.favorite && !this.favoriteRefs[m.id]),
-    ...Object.values(this.favoriteRefs),
-  ]);
-  private metaRemote = false;
-  private metaLoaded = false;
+  favoriteEntries = $derived(Object.values(this.favoriteRefs));
   /** Matcha 回收站 */
   trash = $state<TrashEntry[]>([]);
 
@@ -55,16 +50,6 @@ export class ModFavoritesStore {
     const mod = link?.gameRoot.toLowerCase() === this.host.game.root.toLowerCase() ? this.host.mod(link.modId) : undefined;
     return mod && (!link?.version || mod.packageVersion === link.version) ? mod : undefined;
   }
-  async repairFavorite(id: string, selected?: string) {
-    const ref = this.favoriteRefs[id];
-    if (!ref?.missingSource) return;
-    try {
-      const file = selected || (ref.referenceKind === 'folder'
-        ? await pickDirectory(`重新选择「${ref.title}」的素材文件夹`)
-        : await pickVpk(`重新选择「${ref.title}」的 VPK`));
-      if (file) return this.bookmarkFiles([file], undefined, id);
-    } catch (e) { this.host.toast(errorText(e)); }
-  }
   importFavoriteSources(ids: string[]) {
     return this.host.perform('导入收藏副本', async () => {
       const root = this.host.game.root;
@@ -75,14 +60,14 @@ export class ModFavoritesStore {
   applyFavorites(ids: string[], profiles: string[]) {
     return this.host.perform('保存方案成员', () => api.favoriteToProfiles(ids, profiles, this.host.game.root));
   }
-  async bookmarkFiles(paths: string[], collectionId?: string, repairId?: string) {
+  async bookmarkFiles(paths: string[], collectionId?: string) {
     if (!paths.length) return;
     try {
-      const plan = await api.previewBookmarks(paths, collectionId, repairId);
+      const plan = await api.previewBookmarks(paths, collectionId);
       if (!await this.confirmShelfDuplicates(plan.duplicates)) return;
-      const result = await this.host.perform('保存到收藏夹', () => api.bookmarkFiles(paths, collectionId, plan.expected, repairId));
+      const result = await this.host.perform('保存到收藏夹', () => api.bookmarkFiles(paths, collectionId, plan.expected));
       if (result) {
-        const action = repairId ? '已找回收藏' : plan.duplicates.length ? '已更新收藏' : '已收藏';
+        const action = plan.duplicates.length ? '已更新收藏' : '已收藏';
         const skipped = result.skipped.length ? '；' + result.skipped.join('；') : '';
         this.host.notify({ kind: skipped ? 'info' : 'ok', text: `${action} · ${result.count} 项${skipped}` });
       }
@@ -155,8 +140,7 @@ export class ModFavoritesStore {
   dropInbox(ids: string[]) {
     const list = ids.filter((id) => this.isInbox(id));
     if (!list.length) return;
-    if (this.metaRemote) for (const id of list) { const next = { ...this.modMeta[id] }; delete next.inbox; this.modMeta[id] = next; }
-    else this.patchMeta(list, (m) => { delete m.inbox; });
+    for (const id of list) { const next = { ...this.modMeta[id] }; delete next.inbox; this.modMeta[id] = next; }
   }
   /** 按 id 改标记；改完为空的记录发 null 删除 */
   private patchMeta(ids: string[], edit: (m: ModMeta) => void) {
@@ -170,23 +154,9 @@ export class ModFavoritesStore {
     }
     this.persistMeta(patch);
   }
-  private acceptMeta(remote: Snapshot['modMeta']) {
-    if (remote) {
-      this.metaRemote = true;
-      const local = readLocalMeta();
-      if (Object.keys(local).length) {
-        // 后端接入后，把之前暂存在本机的标记合并上去一次
-        this.modMeta = { ...remote, ...local };
-        void api.saveModMeta(local).then(() => clearLocalMeta()).catch(e => this.host.toast(errorText(e)));
-      } else this.modMeta = remote;
-    } else if (!this.metaLoaded) {
-      this.modMeta = readLocalMeta();
-    }
-    this.metaLoaded = true;
-  }
+  private acceptMeta(remote: Snapshot['modMeta']) { this.modMeta = remote ?? {}; }
   private persistMeta(patch: Record<string, ModMeta | null>) {
-    if (this.metaRemote) void api.saveModMeta(patch, 'inbox').catch(e => { this.host.toast(errorText(e)); void this.host.refresh(); });
-    else writeLocalMeta($state.snapshot(this.modMeta));
+    void api.saveModMeta(patch, 'inbox').catch(e => { this.host.toast(errorText(e)); void this.host.refresh(); });
   }
 
   // ---------- 删除 → Matcha 回收站 ----------
@@ -261,15 +231,3 @@ export class ModFavoritesStore {
 }
 
 export const workshopLink = (id: string) => `https://steamcommunity.com/sharedfiles/filedetails/?id=${id}`;
-
-// 后端接入 modMeta 之前的本机暂存；接入后 acceptMeta 会合并上去并清掉
-const META_KEY = 'flare.modMeta.pending';
-function readLocalMeta(): Record<string, ModMeta> {
-  try { return JSON.parse(localStorage.getItem(META_KEY) ?? '{}') ?? {}; } catch { return {}; }
-}
-function writeLocalMeta(meta: Record<string, ModMeta>) {
-  try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch { /* 无本机存储时只在本次会话有效 */ }
-}
-function clearLocalMeta() {
-  try { localStorage.removeItem(META_KEY); } catch { /* 同上 */ }
-}
