@@ -11,6 +11,7 @@
   import { parseWorkshopIds } from '../workshop';
   import type { WorkshopItem } from '../types';
   import WorkDialog from './WorkDialog.svelte';
+  import WorkshopThumb from './WorkshopThumb.svelte';
 
   /** initial：Ctrl+V 粘贴进来的文字，有 ID 时直接解析 */
   let { initial = '', onclose }: { initial?: string; onclose: () => void } = $props();
@@ -77,7 +78,6 @@
     if (n) onclose(); else phase = 'list';
   }
   const date = (iso: string) => (iso ? iso.slice(0, 10) : '');
-  const initialOf = (s: string) => s.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase() ?? '?';
   async function copy(url: string) {
     try { await navigator.clipboard.writeText(url); app.toast('已复制链接'); } catch { app.toast('复制失败'); }
   }
@@ -117,7 +117,7 @@
           <input type="checkbox" checked={on} indeterminate={mixed}
                  disabled={coll ? !kids.length : !it.downloadable} onchange={() => (coll ? toggleCollection(it) : toggle(it.id))} />
           <span class="pv">
-            {#if it.preview}<img src={it.preview} alt="" />{:else if coll}<Layers size={16} />{:else}<span class="ini">{initialOf(it.title)}</span>{/if}
+            {#if coll}<Layers size={16} />{:else}<WorkshopThumb item={it} compact />{/if}
           </span>
           <span class="info">
             <span class="t" title={it.title}>{it.title}</span>
@@ -170,8 +170,6 @@
   input[type='checkbox'] { width: 15px; height: 15px; flex: none; margin: 0; accent-color: var(--md-primary); cursor: pointer; }
   input:disabled { cursor: default; opacity: .4; }
   .pv { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: 7px; overflow: hidden; background: var(--bg-2); color: var(--fg-2); }
-  .pv img { width: 100%; height: 100%; object-fit: cover; }
-  .ini { font-family: var(--font-display); font-size: 20px; color: var(--fg-4); }
   .info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .m { font-size: 12px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

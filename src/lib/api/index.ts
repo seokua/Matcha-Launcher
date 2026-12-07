@@ -131,7 +131,7 @@ export const api = {
   workshopDownload: (ids: string[]) => call<{ taskIds: string[] }>('workshop-download', { ids }, true),
   taskList: () => call<ModTask[]>('task-list'),
   taskCancel: (taskId: string) => call<ModTask>('task-cancel', { taskId }),
-  taskRetry: (taskId: string) => call<{ taskId: string }>('task-retry', { taskId }, true),
+  taskRetry: (taskId: string) => call<ModTask>('task-retry', { taskId }, true),
   // ---------- 下载页（docs/platform/MODS.md）：暂停保留进度、继续回到队尾从头传；删除只动记录，文件和 Mod 都留着 ----------
   taskPause: (taskId: string) => call<ModTask>('task-pause', { taskId }),
   taskResume: (taskId: string) => call<ModTask>('task-resume', { taskId }),

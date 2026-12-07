@@ -614,7 +614,7 @@ class AppState {
     try { this.onTask(await api.taskCancel(taskId)); } catch (e) { this.toast(errorText(e)); }
   }
   async retryTask(taskId: string) {
-    try { await api.taskRetry(taskId); } catch (e) { this.toast(errorText(e)); }
+    try { this.onTask(await api.taskRetry(taskId)); } catch (e) { this.toast(errorText(e)); }
   }
   /** quiet：批量暂停时，刚进入校验 / 提交的任务（task_not_pausable）按最新事件显示，不提示 */
   async pauseTask(taskId: string, quiet = false) {

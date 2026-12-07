@@ -13,6 +13,7 @@ const project=fileURLToPath(new URL('../../',import.meta.url));
 const workshopNetwork=process.argv.includes('--workshop-network');
 const performanceOnly=process.argv.includes('--performance');
 const revealOnly=process.argv.includes('--reveal');
+const workshopDownload=process.argv.includes('--workshop-download');
 assert.ok(process.versions.bun,'Run this check with Bun');
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'matcha-desktop-smoke-'));
 const identifier='com.seokua.matcha.smoke'+randomUUID().replaceAll('-','');
@@ -86,16 +87,57 @@ try {
     await sleep(100);
   }
   if(!ipcReady){const debug=await send('Runtime.evaluate',{returnByValue:true,expression:"({url:location.href,title:document.title,html:document.documentElement.outerHTML.slice(0,1600)})"});throw Error('Tauri IPC did not initialize: '+JSON.stringify(debug));}
+  if(!workshopDownload) {
   const probe=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:
     "(async()=>{const call=(command,params={})=>window.__TAURI_INTERNALS__.invoke('beacon_call',{command,params});const r=await call('snapshot');const config=await call('game-settings-set',{display:{mode:'default',width:null,height:null,refreshHz:null},fpsMax:144,novid:true,console:false,highPriority:false,extraArgs:'',autoexec:{enabled:true,values:{volume:'0.35'},extra:''}});const rejected=await call('nonexistent-command');const removed=!rejected.ok&&rejected.error?.code==='unsupported_capability';const bili=await call('bilibili-search',{keyword:''});const nativeBilibili=!bili.ok&&bili.error?.code==='invalid_argument';return {ok:r.ok,fixture:r.result?.mods?.some(m=>m.title==='Native smoke'),config:config.ok&&config.result?.effective?.modded?.includes('144'),removed,nativeBilibili,errors:{snapshot:r.error,config:config.error,rejected:rejected.error,bilibili:bili.error}}})()"});
   const value=probe.result?.result?.value;
   assert.deepEqual(value && {ok:value.ok,fixture:value.fixture,config:value.config,removed:value.removed,nativeBilibili:value.nativeBilibili},
     {ok:true,fixture:true,config:true,removed:true,nativeBilibili:true},JSON.stringify(probe));
   assert.match(await fs.readFile(path.join(game.gameRoot,'left4dead2','cfg','autoexec.cfg'),'utf8'),/volume "0.35"/);
+  }
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression});if(r.result?.exceptionDetails)throw Error(JSON.stringify(r));return r.result?.result?.value;};
   const ipc=(command,params={},approved=false)=>evaluate(`window.__TAURI_INTERNALS__.invoke('beacon_call',${JSON.stringify({command,params,confirmation:{approved,source:'user'}})})`);
   const browser=(action,params={})=>evaluate(`window.__TAURI_INTERNALS__.invoke('browser_call',${JSON.stringify({action,params})})`);
-  if(revealOnly) {
+  if(workshopDownload) {
+    console.log('Checking Steam friends, pasted workshop link and download controls');
+    const friends=await ipc('friend-servers');assert.equal(friends.ok,true,JSON.stringify(friends.error));
+    assert.ok(Array.isArray(friends.result));
+    const itemId=process.argv.find(a=>a.startsWith('--item='))?.slice(7)??'3396441138';
+    assert.match(itemId,/^[1-9]\d{0,19}$/);
+    assert.equal((await ipc('community-set',{enabled:true,apiLine:'primary',ipMode:'auto',fixedIp:'',dnsMode:'dnspod',customDns:''})).ok,true);
+    assert.equal((await ipc('download-settings-set',{maxConcurrent:1,speedLimit:1024*1024})).ok,true);
+    const until=async(read,label)=>{for(let n=0;n<500;n++){const value=await read();if(value)return value;await sleep(100);}throw Error(label+' timed out');};
+    await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='跳过')?.click()");
+    await evaluate("import('/src/lib/stores/app.svelte.ts').then(m=>m.app.route='workshop')");
+    await until(()=>evaluate("Boolean(document.querySelector('.paste[type=button]'))"),'workshop page');
+    await evaluate("document.querySelector('.paste[type=button]').click()");
+    await until(()=>evaluate("Boolean(document.querySelector('dialog[open] textarea'))"),'paste dialog');
+    await evaluate(`(()=>{const input=document.querySelector('dialog textarea');input.value='https://steamcommunity.com/sharedfiles/filedetails/?id=${itemId}';input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await sleep(100);
+    const readStarted=performance.now();
+    await evaluate("Array.from(document.querySelectorAll('dialog footer button')).find(b=>b.textContent.includes('读取')).click()");
+    await until(()=>evaluate("Boolean(document.querySelector('dialog .item'))"),'link resolution');
+    const readMs=performance.now()-readStarted;
+    assert.match(await evaluate("document.querySelector('dialog .item .t').textContent"),/\S/);
+    await evaluate("Array.from(document.querySelectorAll('dialog footer button')).find(b=>b.textContent.trim().startsWith('下载 ')).click()");
+    const task=await until(async()=>{const list=await ipc('task-list');assert.equal(list.ok,true,JSON.stringify(list));return list.result.find(t=>t.workshopId===itemId);},'queued download');
+    const row=async()=>{const list=await ipc('task-list');const current=list.result.find(t=>t.taskId===task.taskId);if(current?.state==='failed')throw Error(JSON.stringify(current));return current;};
+    const downloading=await until(async()=>{const t=await row();return t.done>=1024*1024&&t;},'first download bytes');
+    await evaluate("import('/src/lib/stores/app.svelte.ts').then(m=>m.app.route='downloads')");
+    const stopStarted=performance.now();
+    const stopped=await ipc('task-cancel',{taskId:task.taskId});assert.equal(stopped.result?.state,'canceled',JSON.stringify(stopped));
+    const cancelMs=performance.now()-stopStarted;
+    const retryStarted=performance.now();
+    const retried=await ipc('task-retry',{taskId:task.taskId},true);assert.equal(retried.result?.state,'queued',JSON.stringify(retried));
+    assert.equal(retried.result.done,0);
+    const retryMs=performance.now()-retryStarted;
+    await until(async()=>{const t=await row();return t.done>=1024*1024&&t;},'retried download bytes');
+    assert.equal((await ipc('task-cancel',{taskId:task.taskId})).result?.state,'canceled');
+    assert.ok(cancelMs<1000&&retryMs<1000,JSON.stringify({cancelMs,retryMs}));
+    const metrics={itemId,readMs,cancelMs,retryMs,totalBytes:downloading.total,friends:true};
+    await fs.writeFile(path.join(project,'.tools','workshop-download.json'),JSON.stringify(metrics,null,2));
+    console.log(JSON.stringify(metrics));
+  } else if(revealOnly) {
     console.log('Checking Explorer folder and file selection');
     const folder=path.join(base,'示例 库, test');await fs.mkdir(folder);
     const file=path.join(folder,'示例 pack, 01.vpk');await fs.writeFile(file,'fixture');
@@ -189,7 +231,7 @@ try {
   await run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',quit],{...process.env,MATCHA_SMOKE_PID:String(app.pid)});
   for(let n=0;n<150 && app.exitCode===null;n++)await sleep(100);
   assert.equal(app.exitCode,0,'Tauri did not exit gracefully');
-  console.log(JSON.stringify(revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
+  console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
 } catch (error) {
   const log = await fs.readFile(path.join(base,'data','logs','desktop-service.log'),'utf8').catch(()=> '');
   throw new Error(error.message+'\nDesktop service log:\n'+log+'\nApplication stderr:\n'+appErrors+'\nApplication exit: '+app?.exitCode, {cause:error});

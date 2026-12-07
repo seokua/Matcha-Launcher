@@ -391,7 +391,11 @@ impl Service {
         }
         if matches!(
             command,
-            "workshop-browse" | "workshop-detail" | "workshop-resolve" | "workshop-preview"
+            "workshop-browse"
+                | "workshop-detail"
+                | "workshop-resolve"
+                | "workshop-preview"
+                | "workshop-download"
         ) {
             return self.mod_command(command, &p, &confirmation, &self.settings()?, ctx);
         }

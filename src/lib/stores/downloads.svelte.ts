@@ -39,7 +39,7 @@ export function progressText(t: ModTask) {
 }
 
 /** 正在传字节的下载（速度和剩余时间只算这些） */
-export const streaming = (t: ModTask) => t.kind === 'download' && t.state === 'running' && t.unit === 'bytes';
+export const streaming = (t: ModTask) => t.kind === 'download' && t.state === 'running' && t.unit === 'bytes' && t.done > 0 && t.phase !== 'reconnecting';
 
 /** 所有任务共用队列；继续和重试回到队尾。 */
 const queuePosition = (t: ModTask) => app.tasks.filter((x) => x.state === 'queued').findIndex((x) => x.taskId === t.taskId) + 1;
@@ -56,7 +56,7 @@ export function taskLine(t: ModTask): string {
     case 'queued': { const n = queuePosition(t); return `排队中${n ? ` · 第 ${n} 位` : ''}${other}`; }
     case 'running': {
       const p = progressText(t);
-      return `${t.kind === 'download' ? (t.done ? '下载中' : '连接中') : t.kind === 'pack' ? '打包中' : '解包中'}${p ? ` · ${p}` : ''}${other}`;
+      return `${t.kind === 'download' ? (t.phase === 'reconnecting' ? '重连中' : t.done ? '下载中' : '连接中') : t.kind === 'pack' ? '打包中' : '解包中'}${p ? ` · ${p}` : ''}${other}`;
     }
     case 'verifying': return `校验中${progressText(t) ? ` · ${progressText(t)}` : ''}${other}`;
     case 'paused': {

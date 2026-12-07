@@ -276,8 +276,11 @@ impl Tasks {
         if state.stopping {
             return;
         }
+        let mut started = false;
         while state.live.len() < state.settings["maxConcurrent"].as_u64().unwrap_or(2) as usize {
-            let Some(index) = state.tasks.iter().position(|t| t["state"] == "queued") else {
+            let Some(index) = state.tasks.iter().position(|t| {
+                t["state"] == "queued" && !state.live.contains_key(t["taskId"].as_str().unwrap())
+            }) else {
                 break;
             };
             let id = state.tasks[index]["taskId"].as_str().unwrap().to_owned();
@@ -295,6 +298,7 @@ impl Tasks {
             state.tasks[index]["state"] = json!("running");
             state.tasks[index]["updatedAt"] = json!(now());
             state.live.insert(id.clone(), ctx.clone());
+            started = true;
             let task = state.tasks[index].clone();
             self.emit(&task);
             let service = self.weak();
@@ -305,7 +309,7 @@ impl Tasks {
                 }
             });
         }
-        if let Err(e) = self.save(&state) {
+        if let Err(e) = if started { self.save(&state) } else { Ok(()) } {
             if let Some(s) = self.service() {
                 s.emit(json!({"type":"bridge_fault","error":e}));
             }
@@ -322,6 +326,9 @@ impl Tasks {
             return;
         }
         if let Some(patch) = progress.as_object() {
+            if patch.get("state").is_some_and(|s| s == "verifying") {
+                task["state"] = json!("verifying");
+            }
             if patch.get("phase").is_some_and(|p| p == "verifying") {
                 task["state"] = json!("verifying");
                 task["cancelable"] = json!(false);
@@ -350,8 +357,11 @@ impl Tasks {
             return;
         };
         state.live.remove(id);
+        let mut changed = false;
         if let Some(task) = state.tasks.iter_mut().find(|t| t["taskId"] == id) {
-            if !["paused", "canceled"].contains(&task["state"].as_str().unwrap_or_default()) {
+            if !["queued", "paused", "canceled"]
+                .contains(&task["state"].as_str().unwrap_or_default())
+            {
                 match result {
                     Ok(result) => {
                         task["state"] = json!("done");
@@ -367,15 +377,18 @@ impl Tasks {
                 task["finishedAt"] = json!(now());
             }
             task["updatedAt"] = json!(now());
-            task["cancelable"] = json!(false);
+            task["cancelable"] = json!(!terminal(task["state"].as_str().unwrap_or_default()));
+            changed = task["state"] == "done" || task["state"] == "failed";
             self.emit(task);
         }
         let _ = self.save(&state);
         self.ended.notify_all();
         drop(state);
         self.pump();
-        if let Some(s) = self.service() {
-            s.emit(json!({"type":"objects_changed"}));
+        if changed {
+            if let Some(s) = self.service() {
+                s.emit(json!({"type":"objects_changed"}));
+            }
         }
     }
     pub fn call(&self, command: &str, p: &Value) -> Result<Value> {
@@ -422,7 +435,7 @@ impl Tasks {
         let id = p["taskId"]
             .as_str()
             .ok_or_else(|| Error::new("invalid_argument", "请选择任务。"))?;
-        let index = state
+        let mut index = state
             .tasks
             .iter()
             .position(|t| t["taskId"] == id)
@@ -453,29 +466,39 @@ impl Tasks {
                 } else {
                     "canceled"
                 });
+                state.tasks[index]["cancelable"] = json!(command == "task-pause");
+                if command == "task-cancel" {
+                    state.tasks[index]["finishedAt"] = json!(now());
+                }
                 if let Some(ctx) = state.live.get(id) {
                     ctx.cancelled
                         .store(true, std::sync::atomic::Ordering::Release);
                 }
-                while state.live.contains_key(id) {
-                    state = self
-                        .ended
-                        .wait(state)
-                        .map_err(|_| Error::new("service_poisoned", "任务服务需要重启。"))?;
-                }
             }
             "task-retry" | "task-resume" => {
-                if state.live.contains_key(id)
-                    || !["failed", "paused", "canceled"]
-                        .contains(&state.tasks[index]["state"].as_str().unwrap_or_default())
+                if !["failed", "paused", "canceled"]
+                    .contains(&state.tasks[index]["state"].as_str().unwrap_or_default())
                 {
                     return Err(Error::new("task_running", "请等待任务结束。"));
                 }
-                state.tasks[index]["state"] = json!("queued");
-                state.tasks[index]["cancelable"] = json!(true);
-                for key in ["error", "finishedAt", "modId", "imported", "output"] {
-                    state.tasks[index].as_object_mut().unwrap().remove(key);
+                let mut task = state.tasks.remove(index);
+                task["state"] = json!("queued");
+                task["cancelable"] = json!(true);
+                task["done"] = json!(0);
+                task["total"] = Value::Null;
+                for key in [
+                    "error",
+                    "finishedAt",
+                    "modId",
+                    "imported",
+                    "output",
+                    "phase",
+                    "bytesPerSecond",
+                ] {
+                    task.as_object_mut().unwrap().remove(key);
                 }
+                state.tasks.push(task);
+                index = state.tasks.len() - 1;
             }
             _ => return Err(Error::new("unsupported_capability", command)),
         }
@@ -512,6 +535,18 @@ impl Tasks {
             if ctx.check().is_err() || Instant::now() > deadline {
                 drop(state);
                 let _ = self.call("task-cancel", &json!({"taskId":id}));
+                // Internal callers may now remove their staging files. Wait for
+                // the worker to release them; UI controls return immediately.
+                let mut state = self
+                    .state
+                    .lock()
+                    .map_err(|_| Error::new("service_poisoned", "任务服务需要重启。"))?;
+                while state.live.contains_key(id) {
+                    state = self
+                        .ended
+                        .wait(state)
+                        .map_err(|_| Error::new("service_poisoned", "任务服务需要重启。"))?;
+                }
                 ctx.check()?;
                 return Err(Error::new("task_timeout", "等待下载超时。"));
             }
@@ -551,5 +586,124 @@ impl Tasks {
             }
             let _ = self.save(&state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::Ordering, mpsc};
+
+    #[test]
+    fn cancel_returns_before_cleanup_and_retry_waits_without_reusing_old_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        let tasks = Arc::new(Tasks::new(directory.path().to_owned()).unwrap());
+        tasks
+            .call("download-settings-set", &json!({"maxConcurrent":1}))
+            .unwrap();
+        // No attached service: the live slot models a worker still cleaning up.
+        let first = tasks
+            .create("download", json!({"id":"123"}), "first")
+            .unwrap();
+        let id = first["taskId"].as_str().unwrap().to_owned();
+        let second = tasks
+            .create("download", json!({"id":"456"}), "second")
+            .unwrap();
+        tasks.progress(&id, json!({"done":100,"total":200}));
+        let old = tasks.state.lock().unwrap().live[&id].cancelled.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = {
+            let tasks = tasks.clone();
+            let id = id.clone();
+            std::thread::spawn(move || {
+                tx.send(tasks.call("task-cancel", &json!({"taskId":id})))
+                    .unwrap()
+            })
+        };
+        let canceled = rx.recv_timeout(Duration::from_secs(1));
+        if canceled.is_err() {
+            tasks.finish(&id, Err(Error::new("operation_canceled", "canceled")));
+        }
+        worker.join().unwrap();
+        let canceled = canceled.unwrap().unwrap();
+        assert_eq!(canceled["state"], "canceled");
+        assert!(old.load(Ordering::Acquire));
+        assert!(canceled["finishedAt"].is_string());
+        let retry = tasks.call("task-retry", &json!({"taskId":id})).unwrap();
+        assert_eq!(retry["state"], "queued");
+        assert_eq!(retry["done"], 0);
+        assert!(retry["total"].is_null());
+        tasks.progress(&id, json!({"done":150}));
+        assert_eq!(tasks.list().unwrap()[1]["done"], 0);
+        tasks.finish(&id, Err(Error::new("operation_canceled", "old worker")));
+        let list = tasks.list().unwrap();
+        assert_eq!(list[0]["taskId"], second["taskId"]);
+        assert_eq!(list[0]["state"], "running");
+        assert_eq!(list[1]["state"], "queued");
+        tasks.finish(second["taskId"].as_str().unwrap(), Ok(json!({})));
+        let fresh = tasks.state.lock().unwrap().live[&id].cancelled.clone();
+        assert!(!Arc::ptr_eq(&old, &fresh));
+        assert!(!fresh.load(Ordering::Acquire));
+        tasks.finish(&id, Ok(json!({})));
+        tasks.close();
+    }
+
+    #[test]
+    fn dependent_operations_wait_for_canceled_workers_before_releasing_their_stage() {
+        let directory = tempfile::tempdir().unwrap();
+        let tasks = Arc::new(Tasks::new(directory.path().to_owned()).unwrap());
+        let task = tasks
+            .create("download", json!({"id":"123"}), "test")
+            .unwrap();
+        let id = task["taskId"].as_str().unwrap().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let worker = {
+            let tasks = tasks.clone();
+            let id = id.clone();
+            std::thread::spawn(move || {
+                let ctx = Context::default();
+                ctx.cancelled.store(true, Ordering::Release);
+                tx.send(tasks.completed(&id, &ctx)).unwrap();
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while tasks.list().unwrap()[0]["state"] != "canceled" {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        tasks.finish(&id, Err(Error::new("operation_canceled", "canceled")));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1))
+                .unwrap()
+                .unwrap_err()
+                .code,
+            "operation_canceled"
+        );
+        worker.join().unwrap();
+        tasks.close();
+    }
+
+    #[test]
+    fn verification_reports_its_state_and_remains_cancelable_until_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let tasks = Tasks::new(directory.path().to_owned()).unwrap();
+        let task = tasks
+            .create("download", json!({"id":"123"}), "test")
+            .unwrap();
+        let id = task["taskId"].as_str().unwrap();
+        tasks.progress(id, json!({"state":"verifying","done":0}));
+        assert_eq!(tasks.list().unwrap()[0]["state"], "verifying");
+        assert_eq!(tasks.list().unwrap()[0]["cancelable"], true);
+        tasks.progress(id, json!({"phase":"verifying"}));
+        assert_eq!(
+            tasks
+                .call("task-cancel", &json!({"taskId":id}))
+                .unwrap_err()
+                .code,
+            "task_not_cancelable"
+        );
+        tasks.finish(id, Ok(json!({})));
+        tasks.close();
     }
 }

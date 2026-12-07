@@ -9,7 +9,7 @@ use reqwest::{dns, Client, ClientBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -302,6 +302,7 @@ struct Selection {
 struct State {
     cached: Option<(Config, Instant, Selection)>,
     selecting: Option<Config>,
+    failed: HashMap<String, Instant>,
 }
 #[derive(Default)]
 pub(super) struct Network {
@@ -317,6 +318,30 @@ impl Drop for Selecting<'_> {
     }
 }
 impl Network {
+    pub fn reject(&self, config: &Config, peer: Option<&str>) {
+        if !config.enabled || config.ip_mode != "auto" {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            let ip = peer.map(str::to_owned).or_else(|| {
+                state
+                    .cached
+                    .as_ref()
+                    .filter(|(c, _, _)| c == config)
+                    .map(|(_, _, selection)| selection.ip.clone())
+            });
+            if let Some(ip) = ip {
+                state.failed.insert(ip.clone(), Instant::now());
+                if state
+                    .cached
+                    .as_ref()
+                    .is_some_and(|(c, _, selection)| c == config && selection.ip == ip)
+                {
+                    state.cached = None;
+                }
+            }
+        }
+    }
     fn cached(&self, config: &Config) -> Option<Selection> {
         self.state
             .lock()
@@ -392,8 +417,18 @@ impl Network {
             .selecting = Some(config.clone());
         let _selecting = Selecting(&self.state);
         let (candidates, warning) = self.candidates(config).await;
+        let failed = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| invalid("加速状态需要重启。"))?;
+            state
+                .failed
+                .retain(|_, at| !refresh && at.elapsed() < Duration::from_secs(60));
+            state.failed.keys().cloned().collect::<HashSet<_>>()
+        };
         let mut pending = tokio::task::JoinSet::new();
-        for candidate in candidates {
+        for candidate in candidates.into_iter().filter(|c| !failed.contains(&c.ip)) {
             pending.spawn(async move {
                 let ip = candidate.ip.parse::<IpAddr>().ok()?;
                 let start = Instant::now();
@@ -425,14 +460,13 @@ impl Network {
         let mut best: Option<Selection> = None;
         while let Some(result) = probes.join_next().await {
             if let Ok(Some((candidate, speed))) = result {
-                if best.as_ref().is_none_or(|s| speed > s.bytes_per_second) {
-                    best = Some(Selection {
-                        ip: candidate.ip,
-                        category: candidate.category,
-                        bytes_per_second: speed,
-                        warning: warning.clone(),
-                    });
-                }
+                best = Some(Selection {
+                    ip: candidate.ip,
+                    category: candidate.category,
+                    bytes_per_second: speed,
+                    warning: warning.clone(),
+                });
+                break;
             }
         }
         let selected = best.ok_or_else(|| {
@@ -557,6 +591,35 @@ async fn probe(ip: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_old_connection_does_not_evict_the_new_route() {
+        let config = Config {
+            enabled: true,
+            ..Default::default()
+        };
+        let network = Network::default();
+        network.state.lock().unwrap().cached = Some((
+            config.clone(),
+            Instant::now(),
+            Selection {
+                ip: BUILTIN[1].into(),
+                category: "fixture".into(),
+                bytes_per_second: 1,
+                warning: String::new(),
+            },
+        ));
+        network.reject(&config, Some(BUILTIN[0]));
+        assert_eq!(network.cached(&config).unwrap().ip, BUILTIN[1]);
+        assert!(network
+            .state
+            .lock()
+            .unwrap()
+            .failed
+            .contains_key(BUILTIN[0]));
+        network.reject(&config, Some(BUILTIN[1]));
+        assert!(network.cached(&config).is_none());
+    }
     use std::io::{Read, Write};
 
     fn http_fixture() -> (std::net::TcpListener, std::thread::JoinHandle<String>) {

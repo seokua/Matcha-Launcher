@@ -128,6 +128,20 @@ impl Friends {
         }
     }
 }
+#[cfg(any(windows, test))]
+fn client_path(roots: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf> {
+    roots
+        .into_iter()
+        .find(|root| root.join("steam.exe").is_file() && root.join("steamclient64.dll").is_file())
+        .map(|root| root.join("steamclient64.dll"))
+        .ok_or_else(|| {
+            Error::new(
+                "steam_offline",
+                "未找到 Steam 客户端，请打开并登录 Steam 后刷新。",
+            )
+        })
+}
+
 #[cfg(windows)]
 fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
     use base64::Engine;
@@ -145,12 +159,8 @@ fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
         query: u16,
         lobby: u64,
     }
-    let root = crate::steam::roots(None)
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::new("steam_offline", "请打开并登录 Steam。"))?;
+    let client_path = client_path(crate::steam::roots(None))?;
     let api = s.resource("assets/runtime/steam/steam_api64.dll")?;
-    let client_path = root.join("steamclient64.dll");
     mod_files::regular(&api)?;
     mod_files::regular(&client_path)?;
     unsafe {
@@ -167,7 +177,8 @@ fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
         let factory = *client
             .get::<unsafe extern "C" fn(*const c_char, Ptr) -> Ptr>(b"CreateInterface\0")
             .map_err(|e| Error::new("steam_friends_unavailable", e.to_string()))?;
-        let object = factory(c"SteamClient020".as_ptr(), std::ptr::null_mut());
+        // These versions must match the bundled Steamworks flat API wrappers.
+        let object = factory(c"SteamClient023".as_ptr(), std::ptr::null_mut());
         if object.is_null() {
             return Err(Error::new(
                 "steam_friends_unavailable",
@@ -237,11 +248,11 @@ fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
         let friends = fun!(
             "SteamAPI_ISteamClient_GetISteamFriends",
             unsafe extern "C" fn(Ptr, i32, i32, *const c_char) -> Ptr
-        )(object, user, pipe, c"SteamFriends017".as_ptr());
+        )(object, user, pipe, c"SteamFriends018".as_ptr());
         let utils = fun!(
             "SteamAPI_ISteamClient_GetISteamUtils",
             unsafe extern "C" fn(Ptr, i32, *const c_char) -> Ptr
-        )(object, pipe, c"SteamUtils010".as_ptr());
+        )(object, pipe, c"SteamUtils011".as_ptr());
         if friends.is_null() {
             return Err(Error::new("steam_friends_unavailable", "好友接口不可用。"));
         }
@@ -321,6 +332,32 @@ fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
             rows.push(json!({"name":String::from_utf8_lossy(&bytes),"avatar":image,"ip":Ipv4Addr::from(g.ip).to_string(),"port":g.port,"query":g.query,"lobby":g.lobby.to_string()}));
         }
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_missing_default_steam_paths_and_requires_the_client_library() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("Program Files/Steam");
+        let incomplete = directory.path().join("old Steam");
+        let installed = directory.path().join("Steam 客户端");
+        std::fs::create_dir(&incomplete).unwrap();
+        std::fs::write(incomplete.join("steam.exe"), b"fixture").unwrap();
+        std::fs::create_dir(&installed).unwrap();
+        std::fs::write(installed.join("steam.exe"), b"fixture").unwrap();
+        std::fs::write(installed.join("steamclient64.dll"), b"fixture").unwrap();
+        assert_eq!(
+            client_path([missing.clone(), incomplete.clone(), installed.clone()]).unwrap(),
+            installed.join("steamclient64.dll")
+        );
+        assert_eq!(
+            client_path([missing, incomplete]).unwrap_err().code,
+            "steam_offline"
+        );
     }
 }
 #[cfg(not(windows))]

@@ -360,7 +360,7 @@ fn tags(raw: &Value) -> Value {
 #[derive(Default)]
 struct Cache {
     pages: VecDeque<(String, Instant, Page)>,
-    metadata: VecDeque<(String, Value)>,
+    metadata: VecDeque<(String, Instant, Value)>,
     previews: VecDeque<(String, Value)>,
 }
 #[derive(Default)]
@@ -383,22 +383,32 @@ impl Workshop {
             .enable_all()
             .build()?;
         runtime.block_on(cancellable(
-            async {
-                let response =
-                    asset_response(&self.network, url, network, Duration::from_secs(180), true)
-                        .await?;
-                if !response.status().is_success() {
-                    return Err(Error::new(
-                        "workshop_http",
-                        format!("附件下载失败（HTTP {}）。", response.status().as_u16()),
-                    ));
-                }
-                let total = response.content_length();
-                if total.is_some_and(|n| n > limit) {
-                    return Err(Error::new("source_limit", "附件超过下载限制。"));
-                }
-                transfer(response, target, &Value::Null, total, limit, ctx).await
-            },
+            download_file(
+                target,
+                &Value::Null,
+                None,
+                limit,
+                ctx,
+                |offset, validator, retry, peer| {
+                    let url = url.clone();
+                    async move {
+                        let config = Config::parse(network)?;
+                        if retry {
+                            self.network.reject(&config, peer.as_deref());
+                        }
+                        asset_response(
+                            &self.network,
+                            url,
+                            network,
+                            Duration::from_secs(15),
+                            true,
+                            offset,
+                            validator.as_deref(),
+                        )
+                        .await
+                    }
+                },
+            ),
             ctx,
         ))
     }
@@ -408,12 +418,21 @@ impl Workshop {
             .cache
             .lock()
             .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?;
-        cache.metadata.retain(|(key, _)| *key != id);
-        cache.metadata.push_back((id, raw.clone()));
+        cache.metadata.retain(|(key, _, _)| *key != id);
+        cache.metadata.push_back((id, Instant::now(), raw.clone()));
         while cache.metadata.len() > 300 {
             cache.metadata.pop_front();
         }
         Ok(())
+    }
+    fn cached_metadata(&self, item_id: &str) -> Option<Value> {
+        self.cache
+            .lock()
+            .ok()?
+            .metadata
+            .iter()
+            .find(|(id, at, _)| id == item_id && at.elapsed() < Duration::from_secs(120))
+            .map(|(_, _, raw)| raw.clone())
     }
     fn browse_data(&self, page: &Page, known: &HashSet<String>, url: &str) -> Result<Value> {
         let mut items = Vec::new();
@@ -729,14 +748,7 @@ impl Workshop {
         Ok(json!(results))
     }
     async fn thumbnail(&self, item_id: &str, size: &str, network: &Value) -> Result<Value> {
-        let raw = self
-            .cache
-            .lock()
-            .map_err(|_| Error::new("service_poisoned", "工坊服务需要重新启动。"))?
-            .metadata
-            .iter()
-            .find(|(id, _)| id == item_id)
-            .map(|(_, raw)| raw.clone());
+        let raw = self.cached_metadata(item_id);
         let raw = match raw {
             Some(raw) => raw,
             None => self
@@ -831,16 +843,25 @@ impl Workshop {
             .as_str()
             .filter(|s| id(s))
             .ok_or_else(|| Error::new("invalid_argument", "工坊 ID 无效。"))?;
-        let raws = self
-            .api("GetPublishedFileDetails", &[item_id.into()], &p["network"])
-            .await?;
-        let raw = raws
-            .as_array()
-            .expect("API results")
-            .iter()
-            .find(|raw| string(&raw["publishedfileid"]) == item_id)
-            .ok_or_else(|| Error::new("workshop_missing", "工坊条目已不存在。"))?;
-        let item = describe(raw, known);
+        let raw = match self
+            .cached_metadata(item_id)
+            .filter(|raw| !string(&raw["file_url"]).is_empty())
+        {
+            Some(raw) => raw,
+            None => self
+                .api("GetPublishedFileDetails", &[item_id.into()], &p["network"])
+                .await?
+                .as_array()
+                .expect("API results")
+                .iter()
+                .find(|raw| string(&raw["publishedfileid"]) == item_id)
+                .cloned()
+                .ok_or_else(|| Error::new("workshop_missing", "工坊条目已不存在。"))?,
+        };
+        let item = describe(&raw, known);
+        ctx.report(
+            json!({"title":item["title"],"done":0,"total":item["sizeBytes"],"unit":"bytes"}),
+        );
         if item["downloadable"] != true {
             return Err(Error::new(
                 if item["inLibrary"] == true {
@@ -865,46 +886,46 @@ impl Workshop {
             stage: Stage::create(&base, task_id, "download")?,
             keep: false,
         };
-        let response = asset_response(
-            &self.network,
-            asset_url(&string(&raw["file_url"]))?,
-            &p["network"],
-            Duration::from_secs(30 * 60),
-            true,
-        )
-        .await?;
-        if !response.status().is_success() {
-            return Err(Error::new(
-                "workshop_http",
-                format!("下载失败（HTTP {}）。", response.status().as_u16()),
-            ));
-        }
-        let length = response.content_length().unwrap_or_default();
-        if length > MAX_DOWNLOAD as u64 {
-            return Err(Error::new("resource_too_large", "下载超过 8 GiB 限制。"));
-        }
         let recorded = number(&item["sizeBytes"]) as u64;
-        let total = if recorded > 0 {
-            Some(recorded)
-        } else if length > 0 {
-            Some(length)
-        } else {
-            None
-        };
         let file = stage.stage.path.join("mod.vpk");
-        let done = transfer(
-            response,
+        let url = asset_url(&string(&raw["file_url"]))?;
+        let config = Config::parse(&p["network"])?;
+        let done = download_file(
             &file,
             &item["title"],
-            total,
+            (recorded > 0).then_some(recorded),
             MAX_DOWNLOAD as u64,
             ctx,
+            |offset, validator, retry, peer| {
+                let url = url.clone();
+                let config = &config;
+                async move {
+                    if retry {
+                        self.network.reject(config, peer.as_deref());
+                    }
+                    asset_response(
+                        &self.network,
+                        url,
+                        &p["network"],
+                        Duration::from_secs(15),
+                        true,
+                        offset,
+                        validator.as_deref(),
+                    )
+                    .await
+                }
+            },
         )
         .await?;
         ctx.report(json!({"state":"verifying","done":0}));
         verify_download(&file, ctx)?;
         if !string(&raw["preview_url"]).is_empty() {
-            if let Ok(preview) = self.thumbnail(item_id, "detail", &p["network"]).await {
+            if let Ok(Ok(preview)) = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.thumbnail(item_id, "detail", &p["network"]),
+            )
+            .await
+            {
                 if let Some(value) = preview["dataUrl"]
                     .as_str()
                     .and_then(|s| s.split_once(',').map(|(_, b)| b))
@@ -992,35 +1013,7 @@ impl Workshop {
                     pending.extend(unseen);
                     item["children"] = json!(children);
                 }
-                if requested.iter().take(16).any(|id| *id == item_id)
-                    && !string(&raw["preview_url"]).is_empty()
-                {
-                    if let Ok(url) = asset_url(&string(&raw["preview_url"])) {
-                        if let Ok(bytes) = asset_body(
-                            &self.network,
-                            url,
-                            2 * 1024 * 1024,
-                            network,
-                            Duration::from_secs(5),
-                        )
-                        .await
-                        {
-                            let mime = if bytes.starts_with(&[0xff, 0xd8]) {
-                                Some("image/jpeg")
-                            } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                                Some("image/png")
-                            } else {
-                                None
-                            };
-                            if let Some(mime) = mime {
-                                item["preview"] = json!(format!(
-                                    "data:{mime};base64,{}",
-                                    base64::engine::general_purpose::STANDARD.encode(&bytes)
-                                ));
-                            }
-                        }
-                    }
-                }
+                item["hasPreview"] = json!(!string(&raw["preview_url"]).is_empty());
                 items.push(item);
             }
         }
@@ -1041,6 +1034,152 @@ fn children(raw: &Value, unique: bool) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+struct DownloadProgress {
+    done: u64,
+    created: bool,
+    started: Instant,
+    reported: Option<Instant>,
+}
+impl Default for DownloadProgress {
+    fn default() -> Self {
+        Self {
+            done: 0,
+            created: false,
+            started: Instant::now(),
+            reported: None,
+        }
+    }
+}
+impl DownloadProgress {
+    fn report(&mut self, title: &Value, total: Option<u64>, ctx: &Context) {
+        let mut event = json!({"phase":"downloading","done":self.done,"total":total,"unit":"bytes",
+            "bytesPerSecond":(self.done as f64/self.started.elapsed().as_secs_f64().max(0.001)).round() as u64});
+        if title.is_string() {
+            event["title"] = title.clone();
+        }
+        ctx.report(event);
+        self.reported = Some(Instant::now());
+    }
+}
+fn response_validator(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.starts_with("W/"))
+        .or_else(|| {
+            response
+                .headers()
+                .get("last-modified")
+                .and_then(|v| v.to_str().ok())
+        })
+        .map(str::to_owned)
+}
+fn range_total(
+    response: &reqwest::Response,
+    offset: u64,
+    validator: Option<&str>,
+) -> Result<Option<u64>> {
+    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Ok(response.content_length());
+    }
+    let invalid = || Error::new("download_range", "下载续传响应不一致，请重新下载。");
+    let header = response
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(invalid)?;
+    let (range, total) = header
+        .strip_prefix("bytes ")
+        .and_then(|s| s.split_once('/'))
+        .ok_or_else(invalid)?;
+    let (start, end) = range.split_once('-').ok_or_else(invalid)?;
+    let start = start.parse::<u64>().map_err(|_| invalid())?;
+    let end = end.parse::<u64>().map_err(|_| invalid())?;
+    let total = total.parse::<u64>().map_err(|_| invalid())?;
+    if start != offset
+        || end < start
+        || end >= total
+        || response
+            .content_length()
+            .is_some_and(|n| n != end - start + 1)
+        || validator.is_some_and(|v| response_validator(response).as_deref() != Some(v))
+    {
+        return Err(invalid());
+    }
+    Ok(Some(total))
+}
+async fn download_file<F, Fut>(
+    file: &Path,
+    title: &Value,
+    mut total: Option<u64>,
+    limit: u64,
+    ctx: &Context,
+    mut connect: F,
+) -> Result<u64>
+where
+    F: FnMut(u64, Option<String>, bool, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Response>>,
+{
+    let mut progress = DownloadProgress::default();
+    let mut validator = None;
+    let mut peer = None;
+    for attempt in 0..3 {
+        ctx.check()?;
+        let result = async {
+            let response =
+                connect(progress.done, validator.clone(), attempt > 0, peer.take()).await?;
+            peer = response.remote_addr().map(|a| a.ip().to_string());
+            if ![200, 206].contains(&response.status().as_u16()) {
+                let code = if [408, 500, 502, 503, 504].contains(&response.status().as_u16()) {
+                    "workshop_network"
+                } else {
+                    "workshop_http"
+                };
+                return Err(Error::new(
+                    code,
+                    format!("下载失败（HTTP {}）。", response.status().as_u16()),
+                ));
+            }
+            let offset = if response.status() == reqwest::StatusCode::OK {
+                0
+            } else {
+                progress.done
+            };
+            let length = range_total(&response, offset, validator.as_deref())?;
+            if total.zip(length).is_some_and(|(a, b)| a != b) {
+                return Err(Error::new(
+                    "download_size",
+                    "下载大小与工坊记录不符，请刷新后重试。",
+                ));
+            }
+            total = total.or(length);
+            if total.is_some_and(|n| n > limit) {
+                return Err(Error::new("resource_too_large", "下载文件超过大小限制。"));
+            }
+            if progress.created && offset == 0 {
+                fs::remove_file(file)?;
+                progress.done = 0;
+                progress.reported = None;
+            }
+            validator = response_validator(&response);
+            transfer(response, file, title, total, limit, ctx, &mut progress).await
+        }
+        .await;
+        match result {
+            Ok(done) => return Ok(done),
+            Err(e)
+                if attempt < 2
+                    && ["workshop_network", "download_incomplete"].contains(&e.code.as_str()) =>
+            {
+                ctx.check()?;
+                ctx.report(json!({"phase":"reconnecting","done":progress.done,"total":total}));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
 async fn transfer(
     mut response: reqwest::Response,
     file: &Path,
@@ -1048,16 +1187,17 @@ async fn transfer(
     total: Option<u64>,
     limit: u64,
     ctx: &Context,
+    progress: &mut DownloadProgress,
 ) -> Result<u64> {
     let mut output = fs::OpenOptions::new()
         .write(true)
-        .create_new(true)
+        .append(progress.done > 0)
+        .create_new(progress.done == 0)
         .open(file)?;
-    let mut done = 0u64;
-    let start = Instant::now();
+    progress.created = true;
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-        if done + chunk.len() as u64 > limit
-            || total.is_some_and(|total| done + chunk.len() as u64 > total)
+        if progress.done + chunk.len() as u64 > limit
+            || total.is_some_and(|total| progress.done + chunk.len() as u64 > total)
         {
             return Err(Error::new(
                 "download_size",
@@ -1071,16 +1211,24 @@ async fn transfer(
                 .await?;
             output.write_all(&chunk[offset..offset + n])?;
             offset += n;
-            done += n as u64;
-            ctx.report(json!({"title":title,"state":"running","done":done,"total":total,"unit":"bytes",
-                "bytesPerSecond":(done as f64/start.elapsed().as_secs_f64().max(0.001)).round() as u64}));
+            progress.done += n as u64;
+            if progress
+                .reported
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(100))
+            {
+                progress.report(title, total, ctx);
+            }
         }
     }
     output.sync_all()?;
-    if done == 0 || total.is_some_and(|total| done != total) {
-        return Err(Error::new("download_size", "下载文件长度不完整，请重试。"));
+    if progress.done == 0 || total.is_some_and(|total| progress.done != total) {
+        return Err(Error::new(
+            "download_incomplete",
+            "下载文件长度不完整，请重试。",
+        ));
     }
-    Ok(done)
+    progress.report(title, total, ctx);
+    Ok(progress.done)
 }
 struct DownloadStage {
     stage: Stage,
@@ -1187,7 +1335,7 @@ async fn asset_body(
     timeout: Duration,
 ) -> Result<Vec<u8>> {
     body(
-        asset_response(selector, url, network, timeout, false).await?,
+        asset_response(selector, url, network, timeout, false, 0, None).await?,
         limit,
     )
     .await
@@ -1198,13 +1346,14 @@ async fn asset_response(
     network: &Value,
     timeout: Duration,
     download: bool,
+    offset: u64,
+    validator: Option<&str>,
 ) -> Result<reqwest::Response> {
     let builder = selector
         .asset_builder(&Config::parse(network)?, url.host_str().unwrap_or_default())
         .await?;
     let client = if download {
         builder
-            .connect_timeout(Duration::from_secs(20))
             .read_timeout(timeout)
             .build()
             .map_err(network_error)?
@@ -1213,11 +1362,17 @@ async fn asset_response(
     };
     for _ in 0..5 {
         let request = client.get(url.clone());
-        let request = if download {
+        let mut request = if download {
             request.header("accept-encoding", "identity")
         } else {
             request
         };
+        if offset > 0 {
+            request = request.header("range", format!("bytes={offset}-"));
+            if let Some(validator) = validator {
+                request = request.header("if-range", validator);
+            }
+        }
         let response = request.send().await.map_err(network_error)?;
         if [301, 302, 303, 307, 308].contains(&response.status().as_u16()) {
             let location = response
@@ -1354,6 +1509,7 @@ mod tests {
                     Some(5),
                     MAX_DOWNLOAD as u64,
                     &ctx,
+                    &mut DownloadProgress::default(),
                 )
                 .await
             });
@@ -1372,6 +1528,109 @@ mod tests {
         }
         assert_eq!(fs::read(root.path().join("keep.txt")).unwrap(), b"keep");
     }
+    #[test]
+    fn interrupted_downloads_resume_safely_and_restart_when_ranges_are_not_supported() {
+        use std::{
+            io::Read,
+            net::{TcpListener, TcpStream},
+            sync::Arc,
+        };
+        fn request(socket: &mut TcpStream) -> String {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut data = Vec::new();
+            while !data.ends_with(b"\r\n\r\n") {
+                let mut bytes = [0; 1024];
+                let n = socket.read(&mut bytes).unwrap();
+                assert!(n > 0 && data.len() + n < 8192);
+                data.extend_from_slice(&bytes[..n]);
+            }
+            String::from_utf8(data).unwrap().to_lowercase()
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for mode in ["resume", "restart", "invalid", "empty", "stall", "changed"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                assert!(!request(&mut socket).contains("range:"));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"fixture\"\r\n\r\n")
+                    .unwrap();
+                if mode != "empty" {
+                    socket.write_all(b"abc").unwrap();
+                }
+                if mode == "stall" {
+                    let mut bytes = [0; 1];
+                    assert_eq!(socket.read(&mut bytes).unwrap(), 0);
+                }
+                drop(socket);
+                let (mut socket, _) = listener.accept().unwrap();
+                let headers = request(&mut socket);
+                if mode == "empty" {
+                    assert!(!headers.contains("range:"));
+                } else {
+                    assert!(headers.contains("range: bytes=3-"), "{headers}");
+                    assert!(headers.contains("if-range: \"fixture\""));
+                }
+                let response: &[u8] = match mode {
+                    "empty" | "restart" => b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"fresh\"\r\n\r\nabcdefgh",
+                    "invalid" => b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 2-7/8\r\nETag: \"fixture\"\r\n\r\ncdefgh",
+                    "changed" => b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 3-7/8\r\nETag: \"changed\"\r\n\r\ndefgh",
+                    _ => b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 3-7/8\r\nETag: \"fixture\"\r\n\r\ndefgh",
+                };
+                socket.write_all(response).unwrap();
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join("mod.vpk");
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let ctx = Context {
+                progress: Some(Arc::new(move |event| sink.lock().unwrap().push(event))),
+                ..Default::default()
+            };
+            let client = Client::builder()
+                .no_proxy()
+                .read_timeout(Duration::from_millis(100))
+                .build()
+                .unwrap();
+            let result = runtime.block_on(download_file(
+                &file,
+                &json!("test"),
+                Some(8),
+                8,
+                &ctx,
+                |offset, validator, _, _| {
+                    let mut request = client.get(url.clone());
+                    if offset > 0 {
+                        request = request.header("range", format!("bytes={offset}-"));
+                        if let Some(validator) = validator {
+                            request = request.header("if-range", validator);
+                        }
+                    }
+                    async move { request.send().await.map_err(network_error) }
+                },
+            ));
+            if ["invalid", "changed"].contains(&mode) {
+                assert_eq!(result.unwrap_err().code, "download_range");
+                assert_eq!(fs::read(&file).unwrap(), b"abc");
+            } else {
+                assert_eq!(result.unwrap(), 8, "{mode}");
+                assert_eq!(fs::read(&file).unwrap(), b"abcdefgh", "{mode}");
+            }
+            assert!(events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["phase"] == "reconnecting"));
+            server.join().unwrap();
+        }
+    }
+
     #[test]
     fn static_preview_has_bounded_dimensions_and_jpeg_output() {
         let rgb = image::RgbImage::from_pixel(800, 600, image::Rgb([170, 170, 170]));

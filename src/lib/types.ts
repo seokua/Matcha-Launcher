@@ -109,6 +109,7 @@ export interface ModTask {
   updatedAt: string;
   finishedAt?: string;
   bytesPerSecond?: number;
+  phase?: string;
   archiveCleaned?: boolean;
   archiveName?: string;
   error?: { code: string; message: string };
