@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.6**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.7**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
 ## 使用
 
@@ -13,6 +13,8 @@ Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。�
 工坊链接先显示可下载条目，封面随后加载。取消立即更新状态，重试回到队尾；工坊传输断流后自动重连并尝试按字节位置继续，最多重连两次。手动暂停、取消后的重试仍从头下载。
 
 游戏运行时，首页收藏、服务器列表与好友加入通过 Steam 提交连接请求，沿用当前游戏配置；各入口保留复制命令。游戏未运行时按所选方案启动并连接。
+
+「纯净战役 · Steam 原版」通过 `-hide_neko` 跳过 L4N 和依赖它的 DLL，使用现有方案下拉框选择 VPK 方案；保留渲染文件、现有 CFG 及已选 `-vulkan` 路径，无需卸载支持此开关的 L4N。
 
 VPK 资源路径优先按 UTF-8 读取，旧 GBK/GB18030 路径以提示显示，可正常选入方案。无效编码、非法路径和损坏数据仍按原校验规则处理。
 

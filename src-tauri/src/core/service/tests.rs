@@ -457,6 +457,133 @@ fn service_settings_reopen_and_malformed_task_records_return_errors() {
 }
 
 #[test]
+fn clean_campaign_bypasses_l4n_and_keeps_mods_rendering_and_cfg() {
+    let (_dir, s, root) = fixture();
+    let mut exe = pe(&[], false);
+    exe.extend_from_slice(b"left4neko.dll\0-hide_neko\0");
+    fs::write(root.join("left4dead2.exe"), &exe).unwrap();
+    let files = [
+        ("bin/left4neko.dll", pe(&[], true)),
+        ("dxgi.dll", pe(&[], true)),
+        ("d3d9.dll", pe(&[], true)),
+        ("bin/dxvk_d3d9.dll", pe(&[], true)),
+        (
+            "left4dead2/cfg/autoexec.cfg",
+            b"echo player config\n".to_vec(),
+        ),
+        (
+            "left4dead2/addonlist.txt",
+            b"\"AddonList\" { \"map.vpk\" \"1\" \"skin.vpk\" \"1\" }".to_vec(),
+        ),
+    ];
+    for (file, bytes) in &files {
+        fs::write(root.join(file), bytes).unwrap();
+    }
+    fs::create_dir_all(root.join("left4dead2/bin")).unwrap();
+    fs::write(
+        root.join("left4dead2/bin/game_shader_generic_neko.dll"),
+        pe(&[], true),
+    )
+    .unwrap();
+    for name in ["map.vpk", "skin.vpk"] {
+        let data = b"fixture";
+        let mut tree = b"txt\0 \0test\0".to_vec();
+        tree.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+        tree.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        tree.extend_from_slice(&0x7fffu16.to_le_bytes());
+        tree.extend_from_slice(&[0; 8]);
+        tree.extend_from_slice(&0xffffu16.to_le_bytes());
+        tree.extend_from_slice(data);
+        tree.extend_from_slice(&[0; 3]);
+        let mut vpk = 0x55aa1234u32.to_le_bytes().to_vec();
+        vpk.extend_from_slice(&1u32.to_le_bytes());
+        vpk.extend_from_slice(&(tree.len() as u32).to_le_bytes());
+        vpk.extend(tree);
+        fs::write(root.join("left4dead2/addons").join(name), vpk).unwrap();
+    }
+    let mut settings = s.settings().unwrap();
+    settings["gameSettings"]["autoexec"] =
+        json!({"enabled":true,"values":{},"extra":"echo pending draft"});
+    settings["gameSettings"]["extraArgs"] = json!("-insecure -VULKAN -hide_neko -console");
+    let ctx = Context::default();
+    launch::validate_clean_entry(&root).unwrap();
+    launch::prepare_content(
+        &s,
+        &settings,
+        root.to_str().unwrap(),
+        "clean",
+        "default",
+        &ctx,
+    )
+    .unwrap();
+    for (file, bytes) in files
+        .iter()
+        .filter(|(file, _)| !file.ends_with("addonlist.txt"))
+    {
+        assert_eq!(fs::read(root.join(file)).unwrap(), *bytes);
+    }
+    let list = crate::addonlist::Document::read(&root.join("left4dead2/addonlist.txt")).unwrap();
+    assert!(list.values["skin.vpk"].enabled && list.values["map.vpk"].enabled);
+    assert_eq!(fs::read(root.join("left4dead2.exe")).unwrap(), exe);
+    let spec = game_settings::launch_spec(
+        "clean",
+        Some("localhost:27016"),
+        Some(&settings["gameSettings"]),
+    )
+    .unwrap();
+    assert_eq!(
+        spec["launchOptions"],
+        json!([
+            "-steam",
+            "-novid",
+            "-hide_neko",
+            "-vulkan",
+            "+connect",
+            "localhost:27016"
+        ])
+    );
+    assert_eq!(spec["vacMode"], "game-default");
+
+    settings["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"skin","name":"Skin","modIds":["skin.vpk"],"pluginIds":["keep.dll"]}));
+    launch::prepare_content(&s, &settings, root.to_str().unwrap(), "clean", "skin", &ctx).unwrap();
+    let list = crate::addonlist::Document::read(&root.join("left4dead2/addonlist.txt")).unwrap();
+    assert!(list.values["skin.vpk"].enabled);
+    assert!(!list.values["map.vpk"].enabled);
+    for (file, bytes) in files
+        .iter()
+        .filter(|(file, _)| !file.ends_with("addonlist.txt"))
+    {
+        assert_eq!(fs::read(root.join(file)).unwrap(), *bytes);
+    }
+    assert_eq!(s.settings().unwrap()["activeProfileId"], "skin");
+    assert_eq!(
+        s.settings().unwrap()["profiles"][1]["pluginIds"],
+        json!(["keep.dll"])
+    );
+    s.close();
+}
+
+#[test]
+fn clean_campaign_accepts_stock_entry_and_rejects_unsupported_l4n_entry() {
+    let (_dir, s, root) = fixture();
+    launch::validate_clean_entry(&root).unwrap();
+    let mut exe = pe(&[], false);
+    exe.extend_from_slice(b"left4neko.dll\0");
+    fs::write(root.join("left4dead2.exe"), &exe).unwrap();
+    assert_eq!(
+        launch::validate_clean_entry(&root).unwrap_err().code,
+        "l4n_launch_unsupported"
+    );
+    exe.extend("-hide_neko\0".encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(root.join("left4dead2.exe"), exe).unwrap();
+    launch::validate_clean_entry(&root).unwrap();
+    s.close();
+}
+
+#[test]
 fn service_folder_tasks_publish_real_vpks_and_import_to_the_profile() {
     let (dir, s, game) = fixture();
     let materials = dir.path().join("materials");

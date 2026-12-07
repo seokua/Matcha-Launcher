@@ -36,6 +36,12 @@ fn plugin_name(name: &str) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn supports_launch_toggle(exe: &[u8]) -> bool {
+    exe.windows(10).any(|s| s == b"-hide_neko")
+        || exe
+            .windows(20)
+            .any(|s| s == b"-\0h\0i\0d\0e\0_\0n\0e\0k\0o\0")
+}
 pub(super) fn local_l4n(root: &Path) -> Result<Value> {
     let dll = tx::bytes(root, "bin/left4neko.dll")?;
     let exe = tx::bytes(root, "left4dead2.exe")?;
@@ -47,11 +53,7 @@ pub(super) fn local_l4n(root: &Path) -> Result<Value> {
         b.windows(b"left4neko.dll".len())
             .any(|s| s == b"left4neko.dll")
     });
-    let toggle = exe.as_ref().is_some_and(|b| {
-        b.windows(10).any(|s| s == b"-hide_neko")
-            || b.windows(20)
-                .any(|s| s == b"-\0h\0i\0d\0e\0_\0n\0e\0k\0o\0")
-    });
+    let toggle = exe.as_deref().is_some_and(supports_launch_toggle);
     Ok(
         json!({"installed":dll.is_some(),"enabled":valid&&neko,"version":dll.as_deref().and_then(product_version),"supportsLaunchToggle":valid&&neko&&toggle}),
     )

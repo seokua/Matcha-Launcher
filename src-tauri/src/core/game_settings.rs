@@ -290,6 +290,18 @@ pub fn launch_spec(mode: &str, connect: Option<&str>, settings: Option<&Value>) 
         .transpose()?
         .map(|e| format!("{}:{}", e.host, e.port));
     let mut args = vec!["-steam".to_owned(), "-novid".to_owned()];
+    if mode == "clean" {
+        args.push("-hide_neko".into());
+        if settings.is_some_and(|v| {
+            v["extraArgs"].as_str().is_some_and(|extra| {
+                extra
+                    .split_whitespace()
+                    .any(|arg| arg.eq_ignore_ascii_case("-vulkan"))
+            })
+        }) {
+            args.push("-vulkan".into());
+        }
+    }
     if let Some(value) = settings.filter(|_| mode != "clean") {
         let v = validate(value)?;
         let mut groups = Arguments::default();
@@ -347,7 +359,7 @@ pub fn launch_spec(mode: &str, connect: Option<&str>, settings: Option<&Value>) 
         args.push("+connect".into());
         args.push(target.clone());
     }
-    let mut reply = json!({"mode":mode,"label":if mode == "modded" {"L4N 平台启动"} else {"纯净对抗"},
+    let mut reply = json!({"mode":mode,"label":if mode == "modded" {"L4N 平台启动"} else {"纯净战役"},
         "route":"game-exe",
         "vacMode":if insecure {"insecure"} else {"game-default"},"launchOptions":args});
     if let Some(target) = target {

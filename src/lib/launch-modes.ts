@@ -5,7 +5,7 @@ import type { LaunchMode } from './types';
  */
 export const LAUNCH_MODES = [
   { id: 'modded', label: 'L4N 平台启动', detail: 'L4N 平台启动' },
-  { id: 'clean', label: '纯净对抗', detail: '纯净对抗 · Steam 原版' },
+  { id: 'clean', label: '纯净战役', detail: '纯净战役 · Steam 原版' },
 ] as const satisfies readonly { id: LaunchMode; label: string; detail: string }[];
 
 export const shownMode = (mode: LaunchMode): 'modded' | 'clean' => (mode === 'clean' ? 'clean' : 'modded');

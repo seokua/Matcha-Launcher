@@ -4,7 +4,9 @@ export interface LaunchPreferences {
   fpsMax: number | null; novid: boolean; console: boolean; lowViolence?: boolean;
   consoleLog: boolean; highPriority: boolean; extraArgs: string;
 }
-export const baseLaunchArgv = (mode: string): string[] => mode === 'development' ? ['-insecure'] : ['-steam', '-novid'];
+export const baseLaunchArgv = (mode: string, extraArgs = ''): string[] => mode === 'development' ? ['-insecure']
+  : mode === 'clean' ? ['-steam', '-novid', '-hide_neko', ...(/(?:^|\s)-vulkan(?=\s|$)/i.test(extraArgs) ? ['-vulkan'] : [])]
+  : ['-steam', '-novid'];
 const aliases = new Map(Object.entries({ '-freq': '-refresh', '-width': '-w', '-height': '-h', '-full': '-fullscreen', '-sw': '-windowed', '-window': '-windowed', '-win': '-windowed', '-startwindowed': '-windowed' }));
 /** Immediate draft preview; Rust validates and builds the actual launch request. */
 export function buildLaunchArgv(base: readonly string[], v: LaunchPreferences, extra: string[]): string[] {

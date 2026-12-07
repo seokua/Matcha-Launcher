@@ -53,17 +53,17 @@
   // 启动方式：两种，做成卡片顶上的切换
   const mode = $derived(shownMode(app.launchConfig.mode));
   const missing = $derived(app.missingMods(p).length);
-  const needsMods = $derived(mode !== 'clean' && missing > 0);
+  const needsMods = $derived(missing > 0);
   const inGame = $derived(app.launchState === 'running' || app.stoppingGame);
   const modeLocked = $derived(!!app.busy || app.launchState !== 'idle');
   const MODES = [
     { id: 'modded', label: 'L4N 平台', icon: Blocks, title: 'L4N 平台启动：加载 Mod、DLL 模组和运行时' },
-    { id: 'clean', label: '纯净对抗', icon: ShieldCheck, title: '纯净对抗：Steam 原版，不加载任何改动' },
+    { id: 'clean', label: '纯净战役', icon: ShieldCheck, title: '纯净战役：Steam 原版，不加载任何改动' },
   ] as const;
 
   // 玩家卡片的状态
   const dll = $derived(enabledDllMods(mode === 'clean', app.runtime, app.plugins, app.l4nPlugins));
-  const dllHint = $derived(mode === 'clean' ? '纯净对抗：本模式不启用 DLL 模组' :
+  const dllHint = $derived(mode === 'clean' ? '纯净战役：本模式不启用 DLL 模组' :
     `当前模式：Matcha 模组 ${dll.matcha} · L4N 子插件 ${dll.children}`);
   const runtime = $derived(app.runtime.connected ? '已连接' : app.runtime.installed ? '已部署' : '未部署（可选）');
   const runtimeOk = $derived(app.runtime.connected || app.runtime.installed);
@@ -188,7 +188,7 @@
         </span>
         <span class="st" role="status">
           <b>{app.stoppingGame ? '正在停止游戏…' : '游戏运行中'}</b>
-          <small><span class="mono" title="本次运行时长">{elapsed}</span><i></i><span class="pn">{mode === 'clean' ? '纯净对抗' : p.name}</span></small>
+          <small><span class="mono" title="本次运行时长">{elapsed}</span><i></i><span class="pn">{mode === 'clean' ? '纯净战役' : p.name}</span></small>
         </span>
         <button class="stop" type="button" aria-label="强制停止游戏" title={stopBlock || '强制停止游戏'}
                 disabled={!!stopBlock} onclick={() => void app.stopGame()}>
@@ -202,7 +202,7 @@
           <b>
             {#if app.launchState === 'launching'}提交中<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>{:else if app.launchState === 'requested'}等待游戏响应<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>{:else if needsMods}<TriangleAlert size={16} />查看缺失 Mod{:else if !app.game.installed}选择游戏目录{:else if !app.runtime.installed && !l4nOk && app.launchConfig.mode !== 'clean'}配置 DLL 运行时{:else}<Play size={16} fill="currentColor" />启动游戏{/if}
           </b>
-          <small>{mode === 'clean' ? '纯净对抗 · Steam 原版' : needsMods ? p.name + ' · ' + missing + ' 个文件未找到' : p.name}</small>
+          <small>{mode === 'clean' ? '纯净战役 · Steam 原版' : needsMods ? p.name + ' · ' + missing + ' 个文件未找到' : p.name}</small>
         </span>
       </button>
     {/if}
@@ -225,7 +225,7 @@
           </div>
         {/if}
       </div>
-      <button class="sec" data-sfx="tab" disabled={mode === 'clean'} title={mode === 'clean' ? '纯净对抗按 Steam 原版参数启动' : '编辑启动项和常用 CFG'} onclick={() => openSettings('game')}>
+      <button class="sec" data-sfx="tab" disabled={mode === 'clean'} title={mode === 'clean' ? '纯净战役按 Steam 原版参数启动' : '编辑启动项和常用 CFG'} onclick={() => openSettings('game')}>
         <SlidersHorizontal size={14} />启动设置
       </button>
     </div>

@@ -24,7 +24,7 @@ export function nativeOffer(lib: NativeLibraryState): NativeOffer {
     gains: lib.features?.length ? lib.features : L4N_GENERIC,
     costs: [
       'L4N 作者提醒：它会给游戏打内存补丁，联机时要自己留意风险',
-      '用「L4N 平台启动」进游戏才会加载；想要原版体验就用「纯净对抗」',
+      '用「L4N 平台启动」进游戏才会加载；想要原版体验就用「纯净战役」',
     ],
   };
 }

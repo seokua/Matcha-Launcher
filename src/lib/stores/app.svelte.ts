@@ -940,7 +940,7 @@ class AppState {
     if (server.vac && this.insecureLaunch) {
       const command = `connect ${server.connectAddr ?? server.addr}`;
       const copied = await navigator.clipboard.writeText(command).then(() => true, () => false);
-      this.toast(`这台服务器开了 VAC，启动项带 -insecure 进不去。去掉 -insecure 或切到纯净对抗再连。${copied ? '连接命令已复制。' : `连接命令：${command}`}`, undefined, 6000);
+      this.toast(`这台服务器开了 VAC，启动项带 -insecure 进不去。去掉 -insecure 或切到纯净战役再连。${copied ? '连接命令已复制。' : `连接命令：${command}`}`, undefined, 6000);
       return;
     }
     if (this.launchState !== 'idle' || this.busy) return;
@@ -948,7 +948,7 @@ class AppState {
     if (!this.game.installed || (!clean && !this.runtime.installed && !this.nativeLibraries?.l4n.enabled)) { this.route = 'plugins'; return; }
     const profile = this.activeProfile;
     if (!profile) return;
-    if (!clean && this.missingMods(profile).length) return this.openModPanel('missing', profile.id);
+    if (this.missingMods(profile).length) return this.openModPanel('missing', profile.id);
     try { if (!clean) await gameSettings.flush(); }
     catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const config = $state.snapshot(this.launchConfig);
@@ -994,7 +994,7 @@ class AppState {
     }
     const clean = this.launchConfig.mode === 'clean';
     const profile = this.activeProfile!;
-    if (!clean && this.missingMods(profile).length) return this.openModPanel('missing', profile.id);
+    if (this.missingMods(profile).length) return this.openModPanel('missing', profile.id);
     try { if (!clean) await gameSettings.flush(); }
     catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const config = $state.snapshot(this.launchConfig);

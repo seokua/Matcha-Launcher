@@ -1,6 +1,6 @@
 use super::transactions as tx;
 use super::*;
-use crate::{addonlist, pe::Pe, processes, steam};
+use crate::{processes, steam};
 use std::process::{Command, Stdio};
 pub(super) fn steam_exe() -> Result<PathBuf> {
     steam::roots(None)
@@ -38,81 +38,45 @@ pub(super) fn spawn(file: &Path, args: &[String], root: &Path) -> Result<u32> {
     }
     Ok(command.spawn()?.id())
 }
-pub(super) fn assert_clean(root: &Path) -> Result<()> {
-    let stop = |path: &str| {
-        Error::new(
-            "clean_game_modified",
-            format!("纯净对抗检测到 {path}，请选择 Steam 原版目录，或退出游戏后处理。"),
-        )
-    };
+pub(super) fn validate_clean_entry(root: &Path) -> Result<()> {
     let exe = tx::bytes(root, "left4dead2.exe")?
         .ok_or_else(|| Error::new("game_missing", "游戏入口不存在。"))?;
     if exe
         .windows(b"left4neko.dll".len())
         .any(|s| s == b"left4neko.dll")
+        && !libraries::supports_launch_toggle(&exe)
     {
-        return Err(stop("L4N 启动入口"));
+        return Err(Error::new(
+            "l4n_launch_unsupported",
+            "此 L4N 入口不支持跳过启动，请更新 L4N，或通过 Steam 校验游戏文件恢复原版入口。",
+        ));
     }
-    if tx::bytes(root, "left4dead2/bin/game_shader_generic_neko.dll")?.is_some() {
-        return Err(stop("Neko 着色器入口"));
+    Ok(())
+}
+
+pub(super) fn prepare_content(
+    s: &Service,
+    settings: &Value,
+    root: &str,
+    mode: &str,
+    profile: &str,
+    ctx: &Context,
+) -> Result<()> {
+    if mode != "clean" {
+        s.core.call_native(
+            "game-settings-write",
+            json!({"gameRoot":root,"settings":settings["gameSettings"],"beforeLaunch":true}),
+            Value::Null,
+            ctx,
+        )?;
     }
-    if root.join("bin/dxvk_d3d9.dll").exists()
-        && Pe::open(&root.join("bin/dxvk_d3d9.dll"))?
-            .exports
-            .contains(&"L4P_PlatformShimVersion".into())
-    {
-        return Err(stop("bin/dxvk_d3d9.dll"));
-    }
-    for base in ["", "bin/", "left4dead2/bin/"] {
-        for name in [
-            "d3d9.dll",
-            "dxgi.dll",
-            "wininet.dll",
-            "winmm.dll",
-            "version.dll",
-            "dinput8.dll",
-            "dsound.dll",
-            "left4neko.dll",
-            "skeeto.dll",
-        ] {
-            let name = format!("{base}{name}");
-            if tx::bytes(root, &name)?.is_some() {
-                return Err(stop(&name));
-            }
-        }
-    }
-    let content = root.join("left4dead2");
-    let doc = addonlist::Document::read(&content.join("addonlist.txt"))?;
-    for (name, state) in &doc.values {
-        if state.enabled {
-            return Err(stop(&format!("已启用附加内容 {name}")));
-        }
-    }
-    for base in ["addons", "addons/workshop"] {
-        let folder = content.join(base);
-        if !folder.exists() {
-            continue;
-        }
-        mod_files::directory(&folder, false, false)?;
-        for e in std::fs::read_dir(folder)? {
-            let e = e?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            if base == "addons" && name.eq_ignore_ascii_case("workshop") {
-                continue;
-            }
-            let relative = format!("{base}/{name}");
-            let m = std::fs::symlink_metadata(e.path())?;
-            let key = addonlist::key(relative.strip_prefix("addons/").unwrap_or(&relative));
-            if m.file_type().is_symlink()
-                || name.to_lowercase().ends_with(".vdf")
-                || (name.to_lowercase().ends_with(".vpk")
-                    || m.is_dir() && e.path().join("addoninfo.txt").exists())
-                    && doc.values.get(&key).is_none_or(|v| v.enabled)
-            {
-                return Err(stop(&relative));
-            }
-        }
-    }
+    s.mod_command(
+        "apply-mod-profile",
+        &json!({"id":profile,"gameRoot":root}),
+        &json!({"approved":true,"source":"user"}),
+        settings,
+        ctx,
+    )?;
     Ok(())
 }
 pub(super) fn request_connection(
@@ -173,6 +137,9 @@ fn launch(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| s.mode.lock().expect("mode").clone());
+    let profile = p["profileId"]
+        .as_str()
+        .unwrap_or(text(settings, "activeProfileId"));
     let mut spec = s.core.call_native(
         "game-launch-spec",
         json!({"mode":mode,"connect":connect,"settings":settings["gameSettings"]}),
@@ -192,7 +159,7 @@ fn launch(
                 "请选择 Steam 登记的 L4D2 目录。",
             ));
         }
-        assert_clean(root_path)?;
+        validate_clean_entry(root_path)?;
     } else {
         let host = libraries::local_l4n(root_path)?;
         let tracked = root_path.join("bin/l4p").exists();
@@ -221,23 +188,8 @@ fn launch(
                 plugins::order(&plugins, &plugins::enabled(root_path)?)?;
             }
         }
-        s.core.call_native(
-            "game-settings-write",
-            json!({"gameRoot":root,"settings":settings["gameSettings"],"beforeLaunch":true}),
-            Value::Null,
-            ctx,
-        )?;
-        let profile = p["profileId"]
-            .as_str()
-            .unwrap_or(text(settings, "activeProfileId"));
-        s.mod_command(
-            "apply-mod-profile",
-            &json!({"id":profile,"gameRoot":root}),
-            &json!({"approved":true,"source":"user"}),
-            settings,
-            ctx,
-        )?;
     }
+    prepare_content(s, settings, &root, &mode, profile, ctx)?;
     ctx.check()?;
     tx::idle(root_path)?;
     let args = array(&spec["launchOptions"])

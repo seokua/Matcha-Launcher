@@ -1,4 +1,4 @@
-# Matcha 0.1.6
+# Matcha 0.1.7
 
 独立的 Windows x64 桌面应用，使用 Tauri 2 与 Rust。安装程序内的页面、业务与必要资源已内置，不需要 Node、Bun 或其他脚本运行时；安装时自动检查并安装 Microsoft Edge WebView2 Runtime。
 
@@ -6,7 +6,7 @@
 
 运行 `Matcha_<版本>_x64-setup.exe` 完成安装后启动 Matcha，在设置中选择 L4D2 安装目录。游戏退出后导入 VPK 或素材文件夹，选入方案，再从主页选择启动方式。
 
-「L4N 平台」应用 VPK 方案与 CFG，使用已启用的 L4N；「纯净对抗」检查 Steam 登记的原版目录及附加入口。启动、强制停止和 DLL 文件变更均由操作确认触发。
+「L4N 平台」应用 VPK 方案与 CFG，使用已启用的 L4N；「纯净战役」通过 `-hide_neko` 跳过 L4N 和依赖它的 DLL，应用所选 VPK 方案，保留现有 CFG 与渲染文件。启动、强制停止和 DLL 文件变更均由操作确认触发。
 
 ## 管理
 

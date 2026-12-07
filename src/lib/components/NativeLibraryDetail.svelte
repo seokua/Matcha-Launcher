@@ -86,7 +86,7 @@
         {#if l4n?.issues.length}
           <ul class="issues">{#each l4n.issues as it, i (i)}<li>{it.file ? `${it.file}：` : ''}{it.message}</li>{/each}</ul>
         {/if}
-        {#if subs.length && app.launchConfig.mode==='clean'}<p class="note">纯净对抗使用原版目录，子插件选择留给平台模式。</p>
+        {#if subs.length && app.launchConfig.mode==='clean'}<p class="note">纯净战役使用原版目录，子插件选择留给平台模式。</p>
         {:else if subs.length && env && (!env.l4n.enabled || env.l4n.launchEnabled===false)}<p class="note">下次平台启动会跳过 L4N，子插件的开关选择已保留。</p>{/if}
       </section>
       <section>

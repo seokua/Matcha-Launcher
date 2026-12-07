@@ -1,8 +1,9 @@
-# Matcha 0.1.6
+# Matcha 0.1.7
 
-- 修复包含 GBK/GB18030 资源路径的有效 VPK 被判为解析失败、无法选入方案的问题。
-- 旧编码路径以提示显示，保留路径、数据边界及 CRC 校验；原 VPK 文件保持原样。
+- 「纯净对抗」更名为「纯净战役」，保留「Steam 原版」文案。
+- 原版启动使用 `-hide_neko` 跳过 L4N 和依赖它的 DLL，无需卸载支持此开关的 L4N。
+- 使用原有方案下拉框选择 VPK 方案，保留现有 CFG、DXVK 文件和已选 `-vulkan` 路径。
 
-下载 `Matcha_0.1.6_x64-setup.exe`，运行安装程序后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。更新后刷新 Mod 列表。
+下载 `Matcha_0.1.7_x64-setup.exe`，运行安装程序后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
 
-[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.6/docs/platform/MATCHA_DESKTOP.md)
+[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.7/docs/platform/MATCHA_DESKTOP.md)

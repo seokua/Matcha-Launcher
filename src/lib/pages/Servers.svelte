@@ -752,7 +752,7 @@
     {:else}
       <footer>
         <span>{app.serversRefreshing ? '正在查询…' : `${stat(app.servers).online} 在线 / ${app.servers.length} 已添加`}</span>
-        <span>{app.launchConfig.mode === 'clean' ? '纯净对抗 · 使用 Steam 原版目录' : app.insecureLaunch ? 'L4N 平台启动 · 当前带 -insecure，进不了 VAC 服务器，只给连接命令' : 'L4N 平台启动 · 保持 Steam 登录'}</span>
+        <span>{app.launchConfig.mode === 'clean' ? '纯净战役 · 使用 Steam 原版目录' : app.insecureLaunch ? 'L4N 平台启动 · 当前带 -insecure，进不了 VAC 服务器，只给连接命令' : 'L4N 平台启动 · 保持 Steam 登录'}</span>
       </footer>
     {/if}
   </div>

@@ -119,7 +119,7 @@ class GameSettingsStore {
   /** 最终启动参数：后端给了就用后端的，否则按同样规则在本地预览 */
   args(mode: LaunchMode): string[] {
     if (this.effective?.[mode]) return this.effective[mode];
-    const base = baseLaunchArgv(mode);
+    const base = baseLaunchArgv(mode, this.value.extraArgs);
     if (mode === 'clean') return base;
     return buildLaunchArgv(base, this.value, this.value.extraArgs.trim().split(/\s+/).filter(Boolean));
   }
