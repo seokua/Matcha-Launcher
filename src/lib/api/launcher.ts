@@ -36,9 +36,17 @@ export interface UpdateInfo {
 
 export type Attempt<T> = { ok: true; value: T } | { ok: false; error: string };
 
+export function updateErrorMessage(error: unknown): string {
+  const message = errorText(error).replace(/\s*\[[\w-]+\]$/, '');
+  return /^GitHub检查更新失败(?:\(HTTP\d{3}\))?，请稍后再试。$/.test(message)
+    ? message : 'GitHub检查更新失败，请稍后再试。';
+}
+
 async function attempt<T>(command: string, params: Record<string, unknown> = {}, approved = false): Promise<Attempt<T>> {
   try { return { ok: true, value: await call<T>(command, params, approved) }; }
-  catch (e) { return { ok: false, error: errorText(e).replace(/\s*\[[\w-]+\]$/, '') }; }
+  catch (e) {
+    return { ok: false, error: command === 'update-check' ? updateErrorMessage(e) : errorText(e).replace(/\s*\[[\w-]+\]$/, '') };
+  }
 }
 
 export const launcherApi = {

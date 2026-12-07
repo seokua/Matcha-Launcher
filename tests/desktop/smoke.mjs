@@ -7,8 +7,9 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createFixture, vpkFixture, addonInfo, zipFixture } from './fixtures.mjs';
+import { createFixture, peFixture, vpkFixture, addonInfo, zipFixture } from './fixtures.mjs';
 import { verifyServerControls } from './servers.mjs';
+import { verifyWelcome, verifyL4nToggle } from './welcome.mjs';
 
 const project=fileURLToPath(new URL('../../',import.meta.url));
 const workshopNetwork=process.argv.includes('--workshop-network');
@@ -16,6 +17,7 @@ const performanceOnly=process.argv.includes('--performance');
 const revealOnly=process.argv.includes('--reveal');
 const workshopDownload=process.argv.includes('--workshop-download');
 const serverConnect=process.argv.includes('--server-connect');
+const welcomeOnly=process.argv.includes('--welcome');
 assert.ok(process.versions.bun,'Run this check with Bun');
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'matcha-desktop-smoke-'));
 const identifier='com.seokua.matcha.smoke'+randomUUID().replaceAll('-','');
@@ -40,6 +42,10 @@ let appErrors = '';
 const config=await fs.readFile(path.join(project,'src-tauri/tauri.dev.conf.json'),'utf8');
 try {
   const game=await createFixture(base);
+  if(welcomeOnly) {
+    await fs.writeFile(path.join(game.gameRoot,'left4dead2.exe'),Buffer.concat([peFixture([],{dll:false}),Buffer.from('left4neko.dll\0-hide_neko\0')]));
+    await fs.writeFile(path.join(game.gameRoot,'bin/left4neko.dll'),peFixture());
+  }
   await vpkFixture(path.join(game.gameRoot,'left4dead2/addons/smoke.vpk'),{'addoninfo.txt':addonInfo('Native smoke'),'materials/smoke.vmt':'fixture'});
   const data=path.join(base,'data');await fs.mkdir(data);
   await fs.writeFile(path.join(data,'settings.json'),JSON.stringify({
@@ -57,7 +63,7 @@ try {
   vite.stderr.on('data',chunk=>{appErrors+='Vite: '+chunk;});
   console.log('Waiting for Vite fixture on port '+vitePort);
   let ready=false;
-  for(let n=0;n<400;n++) {
+  for(let n=0;n<600;n++) {
     if(vite.exitCode!==null)throw Error('Vite fixture exited: '+vite.exitCode);
     ready=await fetch('http://127.0.0.1:'+vitePort,{signal:AbortSignal.timeout(1000)}).then(r=>r.ok).catch(()=>false);
     if(ready)break;await sleep(100);
@@ -89,7 +95,7 @@ try {
     await sleep(100);
   }
   if(!ipcReady){const debug=await send('Runtime.evaluate',{returnByValue:true,expression:"({url:location.href,title:document.title,html:document.documentElement.outerHTML.slice(0,1600)})"});throw Error('Tauri IPC did not initialize: '+JSON.stringify(debug));}
-  if(!workshopDownload&&!serverConnect) {
+  if(!workshopDownload&&!serverConnect&&!welcomeOnly) {
   const probe=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:
     "(async()=>{const call=(command,params={})=>window.__TAURI_INTERNALS__.invoke('beacon_call',{command,params});const r=await call('snapshot');const config=await call('game-settings-set',{display:{mode:'default',width:null,height:null,refreshHz:null},fpsMax:144,novid:true,console:false,highPriority:false,extraArgs:'',autoexec:{enabled:true,values:{volume:'0.35'},extra:''}});const rejected=await call('nonexistent-command');const removed=!rejected.ok&&rejected.error?.code==='unsupported_capability';const bili=await call('bilibili-search',{keyword:''});const nativeBilibili=!bili.ok&&bili.error?.code==='invalid_argument';return {ok:r.ok,fixture:r.result?.mods?.some(m=>m.title==='Native smoke'),config:config.ok&&config.result?.effective?.modded?.includes('144'),removed,nativeBilibili,errors:{snapshot:r.error,config:config.error,rejected:rejected.error,bilibili:bili.error}}})()"});
   const value=probe.result?.result?.value;
@@ -100,7 +106,14 @@ try {
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression});if(r.result?.exceptionDetails)throw Error(JSON.stringify(r));return r.result?.result?.value;};
   const ipc=(command,params={},approved=false)=>evaluate(`window.__TAURI_INTERNALS__.invoke('beacon_call',${JSON.stringify({command,params,confirmation:{approved,source:'user'}})})`);
   const browser=(action,params={})=>evaluate(`window.__TAURI_INTERNALS__.invoke('browser_call',${JSON.stringify({action,params})})`);
-  if(serverConnect) {
+  if(welcomeOnly) {
+    console.log('Checking welcome setup, summary, reopen and update failure messages');
+    await verifyWelcome(evaluate,game.gameRoot,async name=>{
+      const capture=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+      await fs.writeFile(path.join(project,'.tools',`welcome-${name}.png`),Buffer.from(capture.result.data,'base64'));
+    });
+    await verifyL4nToggle(evaluate);
+  } else if(serverConnect) {
     console.log('Checking in-game server controls with captured Steam requests');
     await verifyServerControls(evaluate,game.gameRoot);
   } else if(workshopDownload) {
@@ -237,7 +250,8 @@ try {
   for(let n=0;n<150 && app.exitCode===null;n++)await sleep(100);
   assert.equal(app.exitCode,0,'Tauri did not exit gracefully');
   if(serverConnect) console.log(JSON.stringify({homepageConnection:true,serverListConnection:true,friendConnection:true,copyFallback:true,gameStatePreserved:true,gracefulExit:true}));
-  if(!serverConnect) {
+  if(welcomeOnly) console.log(JSON.stringify({welcomeIntro:true,gameEnvironment:true,appearance:true,summary:true,reopen:true,skip:true,updateFailureMessage:true,l4nToggle:true,nextLaunchCount:true,gracefulExit:true}));
+  if(!serverConnect&&!welcomeOnly) {
   console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
   }
 } catch (error) {

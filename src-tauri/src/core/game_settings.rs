@@ -359,7 +359,7 @@ pub fn launch_spec(mode: &str, connect: Option<&str>, settings: Option<&Value>) 
         args.push("+connect".into());
         args.push(target.clone());
     }
-    let mut reply = json!({"mode":mode,"label":if mode == "modded" {"L4N 平台启动"} else {"纯净战役"},
+    let mut reply = json!({"mode":mode,"label":if mode == "modded" {"L4N 平台启动"} else {"Steam 平台"},
         "route":"game-exe",
         "vacMode":if insecure {"insecure"} else {"game-default"},"launchOptions":args});
     if let Some(target) = target {

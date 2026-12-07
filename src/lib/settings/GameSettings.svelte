@@ -56,7 +56,7 @@
 
 <section id="set-game" class="launch">
   <h2>启动项 {@render saveState()}</h2>
-  {#if shown === 'clean'}<p class="lead">Steam 启动参数：<code>-steam -novid</code></p>{/if}
+  {#if shown === 'clean'}<p class="lead">使用原游戏入口，跳过 L4N 和依赖它的 DLL。保留所选 Mod 方案、现有 CFG 和渲染设置。</p>{/if}
   {#if g.status === 'error'}<p class="hint err" role="alert">{g.error} <button class="link" onclick={() => void g.load()}>重试保存或读取</button></p>{/if}
   <ImportExisting />
   <fieldset disabled={!g.loaded}>

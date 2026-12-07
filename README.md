@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.7**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.8**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
 ## 使用
 
@@ -14,7 +14,13 @@ Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。�
 
 游戏运行时，首页收藏、服务器列表与好友加入通过 Steam 提交连接请求，沿用当前游戏配置；各入口保留复制命令。游戏未运行时按所选方案启动并连接。
 
-「纯净战役 · Steam 原版」通过 `-hide_neko` 跳过 L4N 和依赖它的 DLL，使用现有方案下拉框选择 VPK 方案；保留渲染文件、现有 CFG 及已选 `-vulkan` 路径，无需卸载支持此开关的 L4N。
+「Steam 平台」通过 `-hide_neko` 跳过 L4N 和依赖它的 DLL，使用现有方案下拉框选择 Mod 方案；保留渲染文件、现有 CFG 及已选 `-vulkan` 路径，无需卸载支持此开关的 L4N。
+
+「Steam 平台」模式中，L4N 加载开关显示关闭并禁用，切回「L4N 平台」恢复原偏好；整包入口的磁盘启用状态保持。
+
+两种启动方式的启动按钮均显示当前 Mod 方案名：默认显示「默认方案」，选择自定义方案后显示其名称；缺失 Mod 时显示方案名和缺失数量。
+
+首次引导包含欢迎与「开始设置」、游戏和运行环境检测、配色与壁纸选择、设置摘要；可跳过或在「设置 → 关于 → 欢迎引导」重新打开。检查更新失败时显示 GitHub 与 HTTP 状态码（如 `HTTP403`），不展示原始异常和请求 URL。
 
 VPK 资源路径优先按 UTF-8 读取，旧 GBK/GB18030 路径以提示显示，可正常选入方案。无效编码、非法路径和损坏数据仍按原校验规则处理。
 
@@ -44,6 +50,8 @@ bun run desktop:smoke
 ```
 
 Rust 检查包含格式、全目标 Clippy 和测试。桌面冒烟测试使用隔离的游戏夹具与数据目录，不启动真实游戏。性能与资源验证使用 `bun run desktop:smoke -- --performance`。
+
+引导回归使用 `bun run desktop:smoke -- --welcome`，验证翻页、回退、配色保留、摘要、跳过和重新打开，以及更新失败提示、L4N 开关与下次加载数量。测试服务器关闭自动依赖发现，避免热重载打断检查。
 
 资源管理器定位验证使用 `bun run desktop:smoke -- --reveal`，打开临时目录并检查选中文件，结束后关闭测试窗口。
 

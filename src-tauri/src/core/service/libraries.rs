@@ -42,6 +42,11 @@ pub(super) fn supports_launch_toggle(exe: &[u8]) -> bool {
             .windows(20)
             .any(|s| s == b"-\0h\0i\0d\0e\0_\0n\0e\0k\0o\0")
 }
+fn launch_enabled(settings: &Value) -> bool {
+    !text(&settings["gameSettings"], "extraArgs")
+        .split_whitespace()
+        .any(|arg| arg.eq_ignore_ascii_case("-hide_neko"))
+}
 pub(super) fn local_l4n(root: &Path) -> Result<Value> {
     let dll = tx::bytes(root, "bin/left4neko.dll")?;
     let exe = tx::bytes(root, "left4dead2.exe")?;
@@ -508,15 +513,16 @@ impl Libraries {
                         "L4N",
                     )
                 }
-                "l4n-plugins-list" => Self::plugin_snapshot(s, root_path),
+                "l4n-plugins-list" => Self::plugin_snapshot(s, root_path, settings),
                 _ => unreachable!(),
             }
         })())
     }
-    pub(super) fn snapshot(s: &Service, root: &str) -> Result<Value> {
+    pub(super) fn snapshot(s: &Service, root: &str, settings: &Value) -> Result<Value> {
         let c = Self::catalog(s)?;
         let (_, _, availability) = Self::location(s, &c["l4n"])?;
         let mut l4n = json!({"id":"l4n","name":"L4N","availableVersion":c["l4n"]["version"],"source":c["l4n"]["source"],"sourceKind":c["l4n"]["sourceKind"],"features":c["l4n"]["features"],"availability":availability,"installed":false,"enabled":false,"version":null,"pending":false});
+        l4n["launchEnabled"] = json!(launch_enabled(settings));
         let mut entries = Vec::new();
         if !root.is_empty() {
             let root = Path::new(root);
@@ -559,8 +565,8 @@ impl Libraries {
         }
         Ok(json!({"packaged":availability=="bundled","l4n":l4n,"dxvk":dxvk}))
     }
-    pub(super) fn plugin_snapshot(s: &Service, root: &Path) -> Result<Value> {
-        let host = local_l4n(root)?["enabled"] == true;
+    pub(super) fn plugin_snapshot(s: &Service, root: &Path, settings: &Value) -> Result<Value> {
+        let host = local_l4n(root)?["enabled"] == true && launch_enabled(settings);
         let process = crate::processes::game_processes()?
             .into_iter()
             .find(|p| game::same_path(Path::new(text(p, "path")), &root.join("left4dead2.exe")));
@@ -594,6 +600,7 @@ impl Libraries {
                 list.iter()
                     .any(|m| game::same_path(Path::new(text(m, "path")), &root.join(&entry)))
             });
+            let next_enabled = host && p["enabled"] == true;
             p["canRollback"] = json!(p["previousBinary"].is_object());
             let (state, label) = if mapped == Some(true) {
                 ("loaded", "已装载")
@@ -608,7 +615,7 @@ impl Libraries {
             } else {
                 ("pending", "下次启动加载")
             };
-            p["loadStatus"] = json!({"state":state,"label":label,"host":"l4n","nextLaunchEnabled":p["enabled"],"observed":mapped.is_some(),"mapped":if running{json!(mapped)}else{json!(false)},"initialized":null,"pendingChange":mapped.is_some_and(|v|json!(v)!=p["enabled"]),"applies":"next-launch"});
+            p["loadStatus"] = json!({"state":state,"label":label,"host":"l4n","nextLaunchEnabled":next_enabled,"observed":mapped.is_some(),"mapped":if running{json!(mapped)}else{json!(false)},"initialized":null,"pendingChange":mapped.is_some_and(|v|v!=next_enabled),"applies":"next-launch"});
             if error {
                 p["error"] = json!("加载目录和停用目录与记录不符，请保留文件并核对。");
             }

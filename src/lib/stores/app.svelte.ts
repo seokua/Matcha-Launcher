@@ -940,7 +940,7 @@ class AppState {
     if (server.vac && this.insecureLaunch) {
       const command = `connect ${server.connectAddr ?? server.addr}`;
       const copied = await navigator.clipboard.writeText(command).then(() => true, () => false);
-      this.toast(`这台服务器开了 VAC，启动项带 -insecure 进不去。去掉 -insecure 或切到纯净战役再连。${copied ? '连接命令已复制。' : `连接命令：${command}`}`, undefined, 6000);
+      this.toast(`这台服务器开了 VAC，启动项带 -insecure 进不去。去掉 -insecure 或切到「Steam 平台」再连。${copied ? '连接命令已复制。' : `连接命令：${command}`}`, undefined, 6000);
       return;
     }
     if (this.launchState !== 'idle' || this.busy) return;
@@ -953,7 +953,7 @@ class AppState {
     catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const config = $state.snapshot(this.launchConfig);
     config.launchOptions = gameSettings.effective?.[config.mode] ?? config.launchOptions;
-    const setup = clean ? `游戏目录：${this.game.root}` : `先刷新服务器状态，再应用「${profile.name}」的 VPK 及已选模块。`;
+    const setup = `先刷新服务器状态，再应用「${profile.name}」的 ${profile.modIds.length} 个 VPK 启用项。`;
     if (!await this.confirm('启动并连接服务器', `${server.name}${server.vac ? ' · VAC' : ''}\n${server.connectAddr ?? server.addr}\n\n${modeLabel(config.mode)}：${config.launchOptions.join(' ')}\n${setup}\n\n${this.launchNotice(config)}`)) return;
     await this.perform('提交服务器连接请求', async () => {
       this.launchState = 'launching'; sfx.play('launch');
@@ -977,11 +977,11 @@ class AppState {
   }
   /** 按这次真实的启动参数说明，不按模式名猜 */
   private launchNotice(config: LaunchConfiguration) {
-    if (config.mode === 'clean') return '使用 Steam 登记的原版目录和默认渲染；L4N 启动偏好和 Mod 方案保留。若选中的目录仍有 L4N、渲染代理或启用的附加内容，检查会停在启动前。';
+    if (config.mode === 'clean') return '使用原游戏启动入口，跳过 L4N 和依赖它的 DLL 模组，应用所选 Mod 方案。保留现有 CFG、渲染文件与已选渲染路径，跳过其他自定义启动项；L4N 平台的加载偏好保留。';
     const args = config.launchOptions.map(arg => arg.toLowerCase());
     const skipL4n = args.includes('-hide_neko');
     const detail = skipL4n
-      ? '此次跳过 L4N 及依赖它的模组，沿用所选 VPK 方案和游戏渲染入口。'
+      ? '此次跳过 L4N 及依赖它的模组，沿用所选 Mod 方案和游戏渲染入口。'
       : '沿用游戏渲染入口，按配置加载 L4N 和 DLL 模组。';
     if (args.includes('-insecure')) return detail + ' 本次带 -insecure，联机仅限非 VAC 服务器。';
     return skipL4n ? detail : detail + ' 使用游戏默认 VAC 模式。请保持 Steam 登录。';
@@ -999,8 +999,8 @@ class AppState {
     catch (e) { this.toast(errorText(e), undefined, 6000); return; }
     const config = $state.snapshot(this.launchConfig);
     config.launchOptions = gameSettings.effective?.[config.mode] ?? config.launchOptions;
-    const setup = clean ? '' : `先应用「${profile.name}」的 ${profile.modIds.length} 个 VPK 启用项。\n`;
-    const overlap = clean ? '' : await conflictReviewNotice({ gameRoot: this.game.root, profileId: profile.id }, this.activeConflicts(profile).length > 0);
+    const setup = `先应用「${profile.name}」的 ${profile.modIds.length} 个 VPK 启用项。\n`;
+    const overlap = await conflictReviewNotice({ gameRoot: this.game.root, profileId: profile.id }, this.activeConflicts(profile).length > 0);
     if (!await this.confirm(`${modeLabel(config.mode)} · 启动 L4D2`, `${this.game.root}\n\n${setup}参数：${config.launchOptions.join(' ')}\n\n${this.launchNotice(config)}${overlap}`)) return;
     await this.perform('提交启动请求', async () => {
       this.launchState = 'launching'; sfx.play('launch');

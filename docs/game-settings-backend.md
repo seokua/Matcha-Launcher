@@ -7,7 +7,7 @@
 - 「画面」可选择队友、已重生特感、灵魂态特感、近处和远处物品的轮廓配色，或静态准星；「网络」是帧率与网络信息。每项都是可编辑控件（数字框、开关、下拉）。颜色项的色块就是取色器，支持 `EyeDropper` 的环境另有「取色」从屏幕吸色；轮廓按 0–1、准星按 0–255 换算。
 - 改任一项即改 CFG 文本（`applySnippet`）：已有的直接赋值就地改值，保留注释、绑键和换行；缺的命令按界面显示值整组补到末尾。CFG 原文也可直接编辑。
 - 不再有「写入游戏」开关和「加入 CFG」按钮：CFG 有内容时前端置 `autoexec.enabled = true`，清空时置 `false`（后端撤掉 Matcha 标记段）。设置内容在下次启动前完成写入。
-- L4N 启动和连接服务器的基础参数为 `-steam -novid`；L4N 与 DXVK 开关分别保存，`-vulkan` 仅在用户填入自定义启动项时传入。纯净战役使用 `-steam -novid -hide_neko`，保留 `-vulkan` 渲染选择；已写入游戏目录的 CFG 由游戏自身加载。游戏运行时保存偏好，待下次 L4N 启动前应用挂起的写入。
+- L4N 启动和连接服务器的基础参数为 `-steam -novid`；L4N 与 DXVK 开关分别保存，`-vulkan` 仅在用户填入自定义启动项时传入。Steam 平台使用 `-steam -novid -hide_neko`，保留 `-vulkan` 渲染选择；已写入游戏目录的 CFG 由游戏自身加载。游戏运行时保存偏好，待下次 L4N 启动前应用挂起的写入。
 - 设置改动 400ms 自动保存，写请求串行处理；`app.launch()` / `app.connectServer()` 先 `await gameSettings.flush()`。保存失败会显示字段错误并停在启动前，草稿保留供修正和重试。确认框直接取保存回执中的参数。
 
 ## `game-settings-get` → `GameSettingsReply`
@@ -35,7 +35,7 @@ interface GameSettingsReply extends GameSettings {
 
 ### 启动参数合并（Rust 的启动参数生成器）
 
-Rust 启动参数生成器只提供 `modded` 与 `clean`。平台启动以 `-steam -novid` 为基础，合并游戏设置和自定义参数，按参数组去重，同名项使用自定义值。纯净战役使用 `-steam -novid -hide_neko`，保留 `-vulkan` 渲染选择。连接目标始终放在末尾。
+Rust 启动参数生成器只提供 `modded` 与 `clean`。平台启动以 `-steam -novid` 为基础，合并游戏设置和自定义参数，按参数组去重，同名项使用自定义值。Steam 平台使用 `-steam -novid -hide_neko`，保留 `-vulkan` 渲染选择。连接目标始终放在末尾。
 
 | 设置 | 参数 |
 |---|---|

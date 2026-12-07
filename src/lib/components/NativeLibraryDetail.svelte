@@ -9,6 +9,7 @@
   import { libraryUpdate, needsDownload, sizeLabel } from '../plugins/native-offer';
   import type { L4nSubPlugin } from '../types';
   const env = $derived(app.nativeLibraries);
+  const steamMode = $derived(app.launchConfig.mode === 'clean');
   const busy = $derived(app.game.running || !!app.busy);
   const lock = $derived(app.game.running ? '退出游戏后可修改' : app.busy ? `正在${app.busy}` : '');
 
@@ -19,10 +20,11 @@
   const root = $derived(app.game.root?.replace(/[\\/]+$/, '') ?? '');
   const win = (p: string) => p.replace(/\//g, '\\');
   function tone(p: L4nSubPlugin) {
+    if (steamMode && p.enabled && !p.loadStatus?.mapped && !p.error) return 'muted';
     const s = p.loadStatus?.state ?? p.runtimeState;
     return s === 'failed' || p.error ? 'danger' : s === 'loaded' || s === 'initialized' ? 'live' : s === 'pending' ? 'next' : 'muted';
   }
-  const label = (p: L4nSubPlugin) => p.loadStatus?.label ?? (p.error ? '需要核对' : p.enabled ? '下次启动加载' : '已停用');
+  const label = (p: L4nSubPlugin) => steamMode && p.enabled && !p.loadStatus?.mapped && !p.error ? 'Steam 平台跳过' : p.loadStatus?.label ?? (p.error ? '需要核对' : p.enabled ? '下次启动加载' : '已停用');
   const reason = (p: L4nSubPlugin) => p.error ?? p.loadStatus?.message ?? p.loadStatus?.nextLaunchError?.message;
 </script>
 
@@ -86,7 +88,7 @@
         {#if l4n?.issues.length}
           <ul class="issues">{#each l4n.issues as it, i (i)}<li>{it.file ? `${it.file}：` : ''}{it.message}</li>{/each}</ul>
         {/if}
-        {#if subs.length && app.launchConfig.mode==='clean'}<p class="note">纯净战役使用原版目录，子插件选择留给平台模式。</p>
+        {#if subs.length && steamMode}<p class="note">Steam 平台启动跳过 L4N 和子插件，原有开关选择保留。</p>
         {:else if subs.length && env && (!env.l4n.enabled || env.l4n.launchEnabled===false)}<p class="note">下次平台启动会跳过 L4N，子插件的开关选择已保留。</p>{/if}
       </section>
       <section>
@@ -114,7 +116,7 @@
       {#if env}
         <div class="card">
           {#each [env.l4n] as lib (lib.id)}
-            {@const title = 'L4N 整体加载'}
+            {@const title = 'L4N 整包入口'}
             {@const to = libraryUpdate(lib)}
             {#if lib.unmanaged}<div class="line"><div><strong>手动安装</strong><small>整包由你维护，请按原安装方式更新。</small></div></div>
               {#if lib.source}<button class="btn sm" onclick={() => { browser.open(lib.source); app.route = 'browser'; }}>查看可用版本来源</button>{/if}
@@ -128,10 +130,10 @@
               {#if to}<button class="btn sm" disabled={!!lock || lib.pending || !!app.downloadTask(`native:${lib.id}`)} onclick={() => app.updateNativeLibrary()}>{lib.enabled ? '更新到' : '更新并启用'} v{to}…</button>{/if}
             {/if}
           {/each}
-          {#if env.l4n.supportsLaunchToggle}<div class="line"><div><strong>随 Matcha 启动 L4N</strong><small>仅作用于平台模式。关闭后跳过 L4N 及依赖它的模组。</small></div>
-            <Toggle on={env.l4n.launchEnabled!==false} disabled={busy || env.l4n.pending} onchange={()=>app.setL4nLaunch(env!.l4n.launchEnabled===false)} label="随 Matcha 启动 L4N"/></div>{/if}
+          {#if env.l4n.supportsLaunchToggle}<div class="line"><div><strong>L4N 平台启动时加载</strong><small>{steamMode ? 'Steam 平台不加载 L4N，切回 L4N 平台后沿用原偏好。' : '仅用于 L4N 平台启动，关闭后跳过 L4N 和依赖它的 DLL 模组。'}</small></div>
+            <Toggle on={!steamMode && env.l4n.launchEnabled!==false} disabled={busy || env.l4n.pending || steamMode} onchange={()=>app.setL4nLaunch(env!.l4n.launchEnabled===false)} label="L4N 平台启动时加载"/></div>{/if}
           {#each [env.l4n, env.dxvk] as item (item.id)}{#if item.pending}<div class="pending"><span>{item.name} 上次操作待恢复</span><button class="btn sm" disabled={app.game.running || !!app.busy} onclick={() => app.recoverNativeLibrary(item.id)}>恢复</button></div>{/if}{/each}
-          <p class="note">{lock || '子插件开关在下次完整启动游戏时生效。'}</p>
+          <p class="note">{lock || (steamMode ? '整包入口开关表示磁盘启用状态；Steam 平台启动不会加载 L4N。' : '子插件开关在下次完整启动游戏时生效。')}</p>
         </div>
       {/if}
     </aside>

@@ -40,7 +40,7 @@
     const out: Lane[] = [];
     const clean=app.launchConfig.mode==='clean';
     const l4nSkipped=env?.l4n.launchEnabled===false;
-    const skip:Status={text:clean?'纯净模式跳过':'随 L4N 跳过',tone:'muted'};
+    const skip:Status={text:clean?'Steam 平台跳过':'随 L4N 跳过',tone:'muted'};
     const runtimeSkipped=clean || (rt?.host==='l4n' && l4nSkipped);
     const hostOk = !!rt?.installed && rt.status !== 'restored';
     const items: Item[] = [];

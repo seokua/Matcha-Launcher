@@ -1408,7 +1408,8 @@ impl Plugins {
                     if r["host"] == "l4n" {
                         let mut input = p.clone();
                         input["l4n"] = json!(true);
-                        let existing = libraries::Libraries::plugin_snapshot(s, root_path)?;
+                        let existing =
+                            libraries::Libraries::plugin_snapshot(s, root_path, settings)?;
                         input["operation"] = json!(if array(&existing["plugins"])
                             .iter()
                             .any(|v| v["id"] == r["manifest"]["id"])

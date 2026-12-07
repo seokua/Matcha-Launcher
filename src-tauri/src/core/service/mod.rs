@@ -651,7 +651,7 @@ impl Service {
             result["modState"]["missingByProfile"] = json!(missing);
         }
         if !inspection.is_null() {
-            match libraries::Libraries::snapshot(self, &root) {
+            match libraries::Libraries::snapshot(self, &root, settings) {
                 Ok(v) => {
                     result["dxvk"] = v["dxvk"].clone();
                     result["dxvk"]["configured"] = json!(false);
@@ -659,7 +659,7 @@ impl Service {
                 }
                 Err(e) => result["issues"].as_array_mut().unwrap().push(json!(e)),
             }
-            match libraries::Libraries::plugin_snapshot(self, Path::new(&root)) {
+            match libraries::Libraries::plugin_snapshot(self, Path::new(&root), settings) {
                 Ok(v) => result["l4nPlugins"] = v,
                 Err(e) => result["issues"].as_array_mut().unwrap().push(json!(e)),
             }

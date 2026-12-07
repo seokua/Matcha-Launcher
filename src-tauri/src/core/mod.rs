@@ -282,19 +282,30 @@ impl Core {
         }
     }
 
+    fn update_failure(error: reqwest::Error) -> Error {
+        let status = error
+            .status()
+            .map(|status| format!("(HTTP{})", status.as_u16()))
+            .unwrap_or_default();
+        Error::new(
+            "update_http",
+            format!("GitHub检查更新失败{status}，请稍后再试。"),
+        )
+    }
+
     fn check_update(&self) -> Result<Value> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(15))
             .user_agent(format!("Matcha/{}", self.version))
             .build()
-            .map_err(|e| Error::new("update_http", e.to_string()))?;
+            .map_err(Self::update_failure)?;
         let release: Value = client
             .get("https://api.github.com/repos/seokua/Matcha-Launcher/releases/latest")
             .header("accept", "application/vnd.github+json")
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .and_then(|r| r.json())
-            .map_err(|e| Error::new("update_http", format!("检查更新失败：{e}")))?;
+            .map_err(Self::update_failure)?;
         fn version(s: &str) -> Option<Vec<u64>> {
             let parts: Vec<_> = s.trim_start_matches('v').split('.').collect();
             if parts.len() != 3 {
@@ -343,6 +354,45 @@ impl Context {
     pub fn report(&self, value: Value) {
         if let Some(progress) = &self.progress {
             progress(value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn update_errors_keep_http_status_without_exposing_request_urls() {
+        for status in [403, 429] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!(
+                "http://{}/download.exe?key=fixture",
+                listener.local_addr().unwrap()
+            );
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+                write!(stream, "HTTP/1.1 {status} Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            let error = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(&url)
+                .send()
+                .unwrap()
+                .error_for_status()
+                .unwrap_err();
+            assert!(error.to_string().contains(&url));
+            let message = envelope(Err(Core::update_failure(error))).to_string();
+            assert!(message.contains(&format!("GitHub检查更新失败(HTTP{status})，请稍后再试。")));
+            assert!(!message.contains("http://") && !message.contains("key=fixture"));
+            server.join().unwrap();
         }
     }
 }

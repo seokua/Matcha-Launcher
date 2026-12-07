@@ -584,6 +584,69 @@ fn clean_campaign_accepts_stock_entry_and_rejects_unsupported_l4n_entry() {
 }
 
 #[test]
+fn l4n_launch_preference_updates_host_state_without_changing_game_files() {
+    let (_dir, s, root) = fixture();
+    fs::create_dir_all(root.join("bin/neko/plugins")).unwrap();
+    let mut exe = pe(&[], false);
+    exe.extend_from_slice(b"left4neko.dll\0-hide_neko\0");
+    let files = [
+        ("left4dead2.exe", exe),
+        ("bin/left4neko.dll", pe(&[], true)),
+        (
+            "bin/neko/plugins/example.dll",
+            pe(&["GetL4NPluginInstance"], true),
+        ),
+        (
+            "left4dead2/cfg/autoexec.cfg",
+            b"echo player config\n".to_vec(),
+        ),
+    ];
+    for (file, bytes) in &files {
+        fs::write(root.join(file), bytes).unwrap();
+    }
+    let settings = s.settings().unwrap();
+    let mut next = settings.clone();
+    next["gameSettings"]["extraArgs"] = json!("-vulkan -console");
+    s.save(&settings, next, &Context::default()).unwrap();
+    for enabled in [false, true, false] {
+        call(
+            &s,
+            "game-settings-l4n-launch",
+            json!({"enabled":enabled,"gameRoot":root}),
+        )
+        .unwrap();
+        let settings = s.settings().unwrap();
+        let libraries =
+            libraries::Libraries::snapshot(&s, root.to_str().unwrap(), &settings).unwrap();
+        assert_eq!(libraries["l4n"]["launchEnabled"], enabled);
+        assert_eq!(libraries["l4n"]["enabled"], true);
+        let plugins = libraries::Libraries::plugin_snapshot(&s, &root, &settings).unwrap();
+        assert_eq!(plugins["hostEnabled"], enabled);
+        assert_eq!(plugins["plugins"][0]["enabled"], true);
+        assert_eq!(
+            plugins["plugins"][0]["loadStatus"]["nextLaunchEnabled"],
+            enabled
+        );
+        assert_eq!(
+            plugins["plugins"][0]["loadStatus"]["state"],
+            if enabled { "pending" } else { "host-disabled" }
+        );
+        assert_eq!(
+            settings["gameSettings"]["extraArgs"],
+            if enabled {
+                "-vulkan -console"
+            } else {
+                "-vulkan -console -hide_neko"
+            }
+        );
+        for (file, bytes) in &files {
+            assert_eq!(fs::read(root.join(file)).unwrap(), *bytes);
+        }
+    }
+    s.close();
+}
+
+#[test]
 fn service_folder_tasks_publish_real_vpks_and_import_to_the_profile() {
     let (dir, s, game) = fixture();
     let materials = dir.path().join("materials");

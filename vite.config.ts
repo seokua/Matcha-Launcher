@@ -22,6 +22,7 @@ export default defineConfig(({ mode }) => ({
   // 设置页「关于」的版本号兜底（后端 app-info 没接上、又不在桌面壳里时）
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   clearScreen: false,
+  optimizeDeps: process.env.MATCHA_VITE_DESKTOP === '1' ? { noDiscovery: true } : undefined,
   server: { port: 5173, strictPort: true },
   build: { target: 'es2022', manifest: true },
 }));
