@@ -18,6 +18,8 @@ mod browser;
 mod clipboard;
 mod gamemaps;
 mod launcher;
+#[cfg(windows)]
+mod shell;
 mod vpk_drop;
 
 type Reply = Result<Value, String>;
@@ -396,25 +398,20 @@ fn main() {
                     }
                     Ok(json!(resources.join(path)))
                 }
-                "reveal-path" | "open-url" => {
-                    let mut command = std::process::Command::new(if action == "open-url" {
-                        "rundll32.exe"
-                    } else {
-                        "explorer.exe"
-                    });
-                    if action == "open-url" {
-                        command.args([
-                            "url.dll,FileProtocolHandler",
-                            params["url"].as_str().unwrap_or_default(),
-                        ]);
-                    } else {
-                        let path = PathBuf::from(params["path"].as_str().unwrap_or_default());
-                        if path.is_dir() {
-                            command.arg(path);
-                        } else {
-                            command.arg(format!("/select,{}", path.display()));
-                        }
-                    }
+                "reveal-path" => {
+                    #[cfg(windows)]
+                    shell::reveal(std::path::Path::new(
+                        params["path"].as_str().unwrap_or_default(),
+                    ))
+                    .map_err(|e| matcha_core::Error::new("shell_open", e))?;
+                    Ok(json!({"status":"opened"}))
+                }
+                "open-url" => {
+                    let mut command = std::process::Command::new("rundll32.exe");
+                    command.args([
+                        "url.dll,FileProtocolHandler",
+                        params["url"].as_str().unwrap_or_default(),
+                    ]);
                     #[cfg(windows)]
                     {
                         use std::os::windows::process::CommandExt;

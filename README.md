@@ -1,10 +1,10 @@
 <p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.2**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.3**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
 ## 使用
 
-- 本地 VPK 和素材文件夹、独立 Mod 库、方案、收藏合集、冲突检查、打包与解包、音频预览和回收站。
+- 本地 VPK 和素材文件夹、独立 Mod 库、方案、收藏合集、冲突检查、打包与解包、音频预览和回收站；资源管理器定位支持中文、空格和逗号路径。
 - 工坊与 GameMaps 检索、共享限速和持久下载队列；工坊支持主／备用线路、CDN IP 优选与独立 DNS。WebView2 浏览器下载的 ZIP 可选取 VPK 导入。
 - B站搜索、详情、置顶评论及作者来源；Steam 本机账号与好友、服务器收藏和 A2S 查询。
 - 游戏启动、停止、启动参数与 CFG、快速实测；L4N 整包、子插件和 Matcha SDK 包的检查、导入、更新、回滚与卸载。
@@ -36,6 +36,8 @@ bun run desktop:smoke
 ```
 
 Rust 检查包含格式、全目标 Clippy 和测试。桌面冒烟测试使用隔离的游戏夹具与数据目录，不启动真实游戏。性能与资源验证使用 `bun run desktop:smoke -- --performance`。
+
+资源管理器定位验证使用 `bun run desktop:smoke -- --reveal`，打开临时目录并检查选中文件，结束后关闭测试窗口。
 
 联网工坊验证使用 `bun run desktop:smoke -- --workshop-network`，检查两条数据线路、图片、CDN 优选及设置界面；不会下载或安装真实 Mod。加速方案参考 [LytVPK](https://github.com/LaoYutang/lytvpk)，在现有 Rust crate 内实现。
 

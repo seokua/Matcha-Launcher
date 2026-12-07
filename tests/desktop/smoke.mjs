@@ -12,6 +12,7 @@ import { createFixture, vpkFixture, addonInfo, zipFixture } from './fixtures.mjs
 const project=fileURLToPath(new URL('../../',import.meta.url));
 const workshopNetwork=process.argv.includes('--workshop-network');
 const performanceOnly=process.argv.includes('--performance');
+const revealOnly=process.argv.includes('--reveal');
 assert.ok(process.versions.bun,'Run this check with Bun');
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'matcha-desktop-smoke-'));
 const identifier='com.seokua.matcha.smoke'+randomUUID().replaceAll('-','');
@@ -94,7 +95,17 @@ try {
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression});if(r.result?.exceptionDetails)throw Error(JSON.stringify(r));return r.result?.result?.value;};
   const ipc=(command,params={},approved=false)=>evaluate(`window.__TAURI_INTERNALS__.invoke('beacon_call',${JSON.stringify({command,params,confirmation:{approved,source:'user'}})})`);
   const browser=(action,params={})=>evaluate(`window.__TAURI_INTERNALS__.invoke('browser_call',${JSON.stringify({action,params})})`);
-  if(performanceOnly) {
+  if(revealOnly) {
+    console.log('Checking Explorer folder and file selection');
+    const folder=path.join(base,'示例 库, test');await fs.mkdir(folder);
+    const file=path.join(folder,'示例 pack, 01.vpk');await fs.writeFile(file,'fixture');
+    for(const [target,selected] of [[folder,''],[file,file],[file.replaceAll('\\','/'),file]]) {
+      const reply=await ipc('reveal-path',{path:target});assert.equal(reply.ok,true,JSON.stringify(reply));
+      await run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-File',path.join(project,'tests/desktop/assert-reveal.ps1')],
+        {...process.env,MATCHA_REVEAL_FOLDER:folder,MATCHA_REVEAL_SELECTED:selected});
+    }
+    assert.equal((await ipc('reveal-path',{path:path.join(folder,'missing.vpk')})).error?.code,'path_missing');
+  } else if(performanceOnly) {
     await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='跳过')?.click()");
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/src/lib/pages/Mods.svelte'))"),false,'Mods loaded before navigation');
     const measure=async command=>{const times=[];for(let n=0;n<8;n++){const start=performance.now();const reply=await ipc(command);assert.equal(reply.ok,true,JSON.stringify(reply));times.push(performance.now()-start);}return times.sort((a,b)=>a-b)[4];};
@@ -178,7 +189,7 @@ try {
   await run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',quit],{...process.env,MATCHA_SMOKE_PID:String(app.pid)});
   for(let n=0;n<150 && app.exitCode===null;n++)await sleep(100);
   assert.equal(app.exitCode,0,'Tauri did not exit gracefully');
-  console.log(JSON.stringify(performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
+  console.log(JSON.stringify(revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
 } catch (error) {
   const log = await fs.readFile(path.join(base,'data','logs','desktop-service.log'),'utf8').catch(()=> '');
   throw new Error(error.message+'\nDesktop service log:\n'+log+'\nApplication stderr:\n'+appErrors+'\nApplication exit: '+app?.exitCode, {cause:error});

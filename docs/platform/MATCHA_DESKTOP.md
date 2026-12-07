@@ -1,4 +1,4 @@
-# Matcha 0.1.2
+# Matcha 0.1.3
 
 独立的 Windows x64 桌面应用，使用 Tauri 2 与 Rust。安装程序内的页面、业务与必要资源已内置，不需要 Node、Bun 或其他脚本运行时；安装时自动检查并安装 Microsoft Edge WebView2 Runtime。
 

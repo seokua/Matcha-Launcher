@@ -1,6 +1,6 @@
 [package]
 name = "matcha"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 default-run = "matcha"
 description = "Matcha desktop launcher for Left 4 Dead 2"
