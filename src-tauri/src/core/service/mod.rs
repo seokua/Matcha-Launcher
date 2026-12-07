@@ -330,6 +330,9 @@ impl Service {
                 json!({"root":root,"running":process.is_some(),"pid":process.as_ref().map(|p|p["pid"].clone()),"startedAt":process.as_ref().map(|p|p["startedAt"].clone())}),
             );
         }
+        if command == "connect-running-server" {
+            return launch::connect_running(self, &self.settings()?, &p, &confirmation, ctx);
+        }
         if let Some(suffix) = command
             .strip_prefix("community-")
             .filter(|suffix| ["status", "check", "select", "candidates"].contains(suffix))

@@ -108,8 +108,8 @@
   // ---------- 卡片小工具 ----------
   const pad = (n: number | undefined) => String(n ?? 0).padStart(2, '0');
   const hasData = (s: Server) => s.status === 'online' || (s.status === 'querying' && s.players !== null);
-  const copyOnly = (s: Server) => app.launchState === 'running' || (s.vac === true && app.insecureLaunch);
-  const connectBlock = (s: Server): string => s.status !== 'online' ? (s.status === 'querying' ? '正在探测' : '服务器不在线') : app.launchState !== 'idle' ? '游戏正在启动' : app.busy ? `正在${app.busy}` : '';
+  const copyOnly = (s: Server) => app.serverCopyOnly(s);
+  const connectBlock = (s: Server): string => s.status !== 'online' ? (s.status === 'querying' ? '正在探测' : '服务器不在线') : app.stoppingGame ? '正在停止游戏' : !['idle','running'].includes(app.launchState) ? '游戏正在启动' : app.busy ? `正在${app.busy}` : '';
   function connect(s: Server) {
     if (copyOnly(s)) return app.copyServer(s);
     if (!connectBlock(s)) void app.connectServer(s.id);
@@ -227,7 +227,7 @@
     if (one) {
       items.push(copyOnly(one)
         ? { label: '复制连接命令', icon: Copy, hint: '双击', run: () => app.copyServer(one) }
-        : { label: full(one) ? '已满 · 仍然连接' : '启动并连接', icon: Play, hint: '双击', disabled: connectBlock(one) || false, run: () => app.connectServer(one.id) });
+        : { label: full(one) ? '已满 · 仍然连接' : app.serverConnectLabel(one), icon: Play, hint: '双击', disabled: connectBlock(one) || false, run: () => app.connectServer(one.id) });
       if (!copyOnly(one)) items.push({ label: '复制连接命令', icon: Copy, run: () => app.copyServer(one) });
       items.push({ label: '复制查询地址', run: () => app.copyText(one.addr, '已复制地址') });
     } else {
@@ -554,7 +554,7 @@
         {#if copyOnly(s)}
           <button class="btn sm tonal" type="button" title="复制到游戏控制台" onclick={(e) => { e.stopPropagation(); void app.copyServer(s); }}><Copy size={12} />复制命令</button>
         {:else}
-          <button class="btn sm connect" type="button" disabled={!!block} title={block || (isFull ? '已满 · 仍然连接' : '启动并连接（双击卡片）')} onclick={(e) => { e.stopPropagation(); connect(s); }}><Play size={11} fill="currentColor" />连接</button>
+          <button class="btn sm connect" type="button" disabled={!!block} title={block || (isFull ? '已满 · 仍然连接' : `${app.serverConnectLabel(s)}（双击卡片）`)} onclick={(e) => { e.stopPropagation(); connect(s); }}><Play size={11} fill="currentColor" />连接</button>
         {/if}
         <button class="icon-btn" type="button" title="更多" aria-label={`${s.name} 的更多操作`} onclick={(e) => { e.stopPropagation(); menuBelow(e.currentTarget, serverItems(targets(s.id))); }}><Ellipsis size={14} /></button>
       </span>

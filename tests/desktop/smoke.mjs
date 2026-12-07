@@ -8,12 +8,14 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createFixture, vpkFixture, addonInfo, zipFixture } from './fixtures.mjs';
+import { verifyServerControls } from './servers.mjs';
 
 const project=fileURLToPath(new URL('../../',import.meta.url));
 const workshopNetwork=process.argv.includes('--workshop-network');
 const performanceOnly=process.argv.includes('--performance');
 const revealOnly=process.argv.includes('--reveal');
 const workshopDownload=process.argv.includes('--workshop-download');
+const serverConnect=process.argv.includes('--server-connect');
 assert.ok(process.versions.bun,'Run this check with Bun');
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'matcha-desktop-smoke-'));
 const identifier='com.seokua.matcha.smoke'+randomUUID().replaceAll('-','');
@@ -87,7 +89,7 @@ try {
     await sleep(100);
   }
   if(!ipcReady){const debug=await send('Runtime.evaluate',{returnByValue:true,expression:"({url:location.href,title:document.title,html:document.documentElement.outerHTML.slice(0,1600)})"});throw Error('Tauri IPC did not initialize: '+JSON.stringify(debug));}
-  if(!workshopDownload) {
+  if(!workshopDownload&&!serverConnect) {
   const probe=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:
     "(async()=>{const call=(command,params={})=>window.__TAURI_INTERNALS__.invoke('beacon_call',{command,params});const r=await call('snapshot');const config=await call('game-settings-set',{display:{mode:'default',width:null,height:null,refreshHz:null},fpsMax:144,novid:true,console:false,highPriority:false,extraArgs:'',autoexec:{enabled:true,values:{volume:'0.35'},extra:''}});const rejected=await call('nonexistent-command');const removed=!rejected.ok&&rejected.error?.code==='unsupported_capability';const bili=await call('bilibili-search',{keyword:''});const nativeBilibili=!bili.ok&&bili.error?.code==='invalid_argument';return {ok:r.ok,fixture:r.result?.mods?.some(m=>m.title==='Native smoke'),config:config.ok&&config.result?.effective?.modded?.includes('144'),removed,nativeBilibili,errors:{snapshot:r.error,config:config.error,rejected:rejected.error,bilibili:bili.error}}})()"});
   const value=probe.result?.result?.value;
@@ -98,7 +100,10 @@ try {
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression});if(r.result?.exceptionDetails)throw Error(JSON.stringify(r));return r.result?.result?.value;};
   const ipc=(command,params={},approved=false)=>evaluate(`window.__TAURI_INTERNALS__.invoke('beacon_call',${JSON.stringify({command,params,confirmation:{approved,source:'user'}})})`);
   const browser=(action,params={})=>evaluate(`window.__TAURI_INTERNALS__.invoke('browser_call',${JSON.stringify({action,params})})`);
-  if(workshopDownload) {
+  if(serverConnect) {
+    console.log('Checking in-game server controls with captured Steam requests');
+    await verifyServerControls(evaluate,game.gameRoot);
+  } else if(workshopDownload) {
     console.log('Checking Steam friends, pasted workshop link and download controls');
     const friends=await ipc('friend-servers');assert.equal(friends.ok,true,JSON.stringify(friends.error));
     assert.ok(Array.isArray(friends.result));
@@ -231,7 +236,10 @@ try {
   await run('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',quit],{...process.env,MATCHA_SMOKE_PID:String(app.pid)});
   for(let n=0;n<150 && app.exitCode===null;n++)await sleep(100);
   assert.equal(app.exitCode,0,'Tauri did not exit gracefully');
+  if(serverConnect) console.log(JSON.stringify({homepageConnection:true,serverListConnection:true,friendConnection:true,copyFallback:true,gameStatePreserved:true,gracefulExit:true}));
+  if(!serverConnect) {
   console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
+  }
 } catch (error) {
   const log = await fs.readFile(path.join(base,'data','logs','desktop-service.log'),'utf8').catch(()=> '');
   throw new Error(error.message+'\nDesktop service log:\n'+log+'\nApplication stderr:\n'+appErrors+'\nApplication exit: '+app?.exitCode, {cause:error});

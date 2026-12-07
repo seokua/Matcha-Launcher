@@ -76,6 +76,116 @@ fn call(service: &Arc<Service>, command: &str, p: Value) -> Result<Value> {
 }
 
 #[test]
+fn running_connections_submit_only_a_validated_steam_url() {
+    let (_dir, service, root) = fixture();
+    let files = [
+        "left4dead2/addonlist.txt",
+        "left4dead2/cfg/autoexec.cfg",
+        "bin/runtime.dll",
+    ];
+    for file in files {
+        fs::write(root.join(file), b"unchanged fixture").unwrap();
+    }
+    let settings = service.settings().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let sink = requests.clone();
+    service.set_native(Arc::new(move |action, params, _| {
+        assert_eq!(action, "steam-connect");
+        sink.lock().unwrap().push(params);
+        Ok(json!({"status":"opened"}))
+    }));
+    let processes = vec![json!({"pid":123,"path":root.join("left4dead2.exe")})];
+    for (address, expected) in [
+        ("EXAMPLE.COM:27017", "steam://connect/example.com:27017"),
+        ("localhost", "steam://connect/localhost:27015"),
+    ] {
+        let result = launch::request_connection(
+            &service,
+            &root.to_string_lossy(),
+            address,
+            processes.clone(),
+            &Context::default(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "requested");
+        assert!(result["pid"].is_null());
+        assert_eq!(requests.lock().unwrap().last().unwrap()["url"], expected);
+    }
+    assert_eq!(
+        launch::request_connection(
+            &service,
+            &root.to_string_lossy(),
+            "steam://run/550",
+            processes.clone(),
+            &Context::default()
+        )
+        .unwrap_err()
+        .code,
+        "server_address_invalid"
+    );
+    assert_eq!(
+        launch::request_connection(
+            &service,
+            &root.to_string_lossy(),
+            "localhost",
+            Vec::new(),
+            &Context::default()
+        )
+        .unwrap_err()
+        .code,
+        "game_not_running"
+    );
+    let ctx = Context::default();
+    ctx.cancelled.store(true, Ordering::Release);
+    assert_eq!(
+        launch::request_connection(
+            &service,
+            &root.to_string_lossy(),
+            "localhost",
+            processes,
+            &ctx
+        )
+        .unwrap_err()
+        .code,
+        "operation_canceled"
+    );
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert_eq!(service.settings().unwrap(), settings);
+    for file in files {
+        assert_eq!(fs::read(root.join(file)).unwrap(), b"unchanged fixture");
+    }
+    service.close();
+}
+
+#[test]
+fn running_connection_requires_confirmation_and_does_not_launch_an_exited_game() {
+    let (_dir, service, _) = fixture();
+    assert_eq!(
+        service
+            .dispatch(
+                "connect-running-server",
+                json!({"address":"localhost"}),
+                Value::Null,
+                &Context::default()
+            )
+            .unwrap_err()
+            .code,
+        "confirmation_required"
+    );
+    assert_eq!(
+        call(
+            &service,
+            "connect-running-server",
+            json!({"address":"localhost"})
+        )
+        .unwrap_err()
+        .code,
+        "game_not_running"
+    );
+    service.close();
+}
+
+#[test]
 fn acceleration_settings_persist_and_reject_invalid_addresses_atomically() {
     let (dir, service, _) = fixture();
     assert_eq!(

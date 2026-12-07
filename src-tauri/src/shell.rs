@@ -5,12 +5,16 @@ use std::{
     ptr,
 };
 use windows::{
-    core::PCWSTR,
+    core::{w, PCWSTR},
     Win32::{
         Foundation::RPC_E_CHANGED_MODE,
         System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED},
-        UI::Shell::{
-            Common::ITEMIDLIST, ILFindLastID, SHOpenFolderAndSelectItems, SHParseDisplayName,
+        UI::{
+            Shell::{
+                Common::ITEMIDLIST, ILFindLastID, SHOpenFolderAndSelectItems, SHParseDisplayName,
+                ShellExecuteW,
+            },
+            WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
 };
@@ -87,6 +91,31 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     let child = unsafe { ILFindLastID(file.0) };
     unsafe { SHOpenFolderAndSelectItems(folder.0, Some(&[child.cast_const()]), 0) }
         .map_err(|e| e.to_string())
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    if url.contains('\0') {
+        return Err("连接地址无效。".into());
+    }
+    let _apartment = Apartment::enter()?;
+    let name: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(name.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result.0 as isize;
+    if code <= 32 {
+        return Err(format!(
+            "无法提交连接请求，请确认 Steam 已安装（系统错误 {code}）。"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

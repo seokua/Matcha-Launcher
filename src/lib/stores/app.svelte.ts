@@ -916,10 +916,27 @@ class AppState {
     try { await navigator.clipboard.writeText(`connect ${server.connectAddr ?? server.addr}`); this.toast('已复制连接命令'); }
     catch { this.toast(`连接命令：connect ${server.connectAddr ?? server.addr}`); }
   }
+  serverCopyOnly(server: Server) {
+    return this.launchState !== 'running' && !!server.vac && this.insecureLaunch;
+  }
+  serverConnectLabel(server: Server) {
+    return this.serverCopyOnly(server) ? '复制连接命令' : this.launchState === 'running' ? '连接服务器' : '启动并连接';
+  }
   async connectServer(id: string, discovered?: Server) {
     const server = discovered ?? this.servers.find(s => s.id === id);
     if (!server) return;
-    if (this.launchState === 'running') return this.copyServer(server);
+    if (this.busy || this.stoppingGame || ['launching', 'requested'].includes(this.launchState)) return;
+    if (this.launchState === 'running') {
+      this.busy = '连接服务器';
+      try {
+        await serverApi.connectRunning(server.connectAddr ?? server.addr);
+        this.toast('已向 Steam 发送连接请求');
+      } catch (e) {
+        if ((e as {code?: string}).code === 'game_not_running') await this.refreshGame();
+        this.notify({kind:'error',text:errorText(e),actions:[{label:'复制连接命令',run:()=>this.copyServer(server)}]});
+      } finally { this.busy = ''; }
+      return;
+    }
     if (server.vac && this.insecureLaunch) {
       const command = `connect ${server.connectAddr ?? server.addr}`;
       const copied = await navigator.clipboard.writeText(command).then(() => true, () => false);

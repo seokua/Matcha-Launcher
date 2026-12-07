@@ -406,6 +406,12 @@ fn main() {
                     .map_err(|e| matcha_core::Error::new("shell_open", e))?;
                     Ok(json!({"status":"opened"}))
                 }
+                "steam-connect" => {
+                    #[cfg(windows)]
+                    shell::open_url(params["url"].as_str().unwrap_or_default())
+                        .map_err(|e| matcha_core::Error::new("steam_connect", e))?;
+                    Ok(json!({"status":"opened"}))
+                }
                 "open-url" => {
                     let mut command = std::process::Command::new("rundll32.exe");
                     command.args([

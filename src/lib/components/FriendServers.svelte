@@ -58,7 +58,7 @@
   const names = (people: Person[]) => people.length > 2 ? `${people[0].name}、${people[1].name} 等 ${people.length} 人` : people.map(p => p.name).join('、');
   const place = (r: FriendServer) => r.addr ? r.name : r.name === '游戏大厅' ? '游戏大厅' : '游戏中';
   const quality = (ping: number) => ping <= 80 ? 'good' : ping <= 150 ? 'fair' : 'poor';
-  const copyOnly = (r: FriendServer) => app.launchState === 'running' || (r.vac && app.insecureLaunch) || ['timeout','error'].includes(r.status);
+  const copyOnly = (r: FriendServer) => app.serverCopyOnly(r) || ['timeout','error'].includes(r.status);
   const duration = (ms: number) => reduceMotion() ? 0 : ms;
 
   /** 弹出：从按钮下方落下来，带一点回弹；收起时干脆利落 */
@@ -183,10 +183,11 @@
                       </div>
                       <div class="launch"><LaunchMode /></div>
                       <div class="actions">
-                        <button class="join" class:copy={copyOnly(r)} disabled={['wrong-game','unqueried'].includes(r.status) || !!app.busy || ['launching','requested'].includes(app.launchState)}
+                        <button class="join" class:copy={copyOnly(r)} disabled={['wrong-game','unqueried'].includes(r.status) || !!app.busy || app.stoppingGame || ['launching','requested'].includes(app.launchState)}
                           onclick={() => copyOnly(r) ? app.copyServer(r) : app.connectServer(r.id,r)}>
                           {#if copyOnly(r)}<Copy size={14}/>复制连接命令{:else}加入游戏<span class="arrow"><ArrowUpRight size={15}/></span>{/if}
                         </button>
+                        {#if !copyOnly(r)}<button class="icon-btn" title="复制连接命令" aria-label="复制连接命令" onclick={() => app.copyServer(r)}><Copy size={14}/></button>{/if}
                         <button class="star" class:starred disabled={!!saving} aria-label={starred ? '取消收藏' : '收藏服务器'} aria-pressed={starred}
                           title={starred ? '取消收藏' : '收藏服务器'} onclick={() => favorite(r)}><Star size={15} fill={starred ? 'currentColor' : 'none'}/></button>
                       </div>

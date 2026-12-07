@@ -7,6 +7,7 @@
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import Check from '@lucide/svelte/icons/check';
+  import Copy from '@lucide/svelte/icons/copy';
   import Blocks from '@lucide/svelte/icons/blocks';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
   import Layers from '@lucide/svelte/icons/layers';
@@ -234,7 +235,8 @@
     <aside class="live">
       <div class="lh"><span class="live-dot"></span>收藏服务器<span class="lh-sub">每 30 秒探测</span></div>
       {#each favorites as s, i (s.id)}
-        <button class="srv rise" style="animation-delay:{300 + i * 80}ms" title={app.launchState === 'running' || (s.vac && app.insecureLaunch) ? '复制连接命令' : '启动并连接'} disabled={s.status !== 'online' || app.launchState === 'requested' || app.launchState === 'launching' || !!app.busy} onclick={() => app.connectServer(s.id)}>
+        <div class="srv-row rise" style="animation-delay:{300 + i * 80}ms">
+        <button class="srv" title={app.serverConnectLabel(s)} disabled={s.status !== 'online' || app.launchState === 'requested' || app.launchState === 'launching' || app.stoppingGame || !!app.busy} onclick={() => app.connectServer(s.id)}>
           <span class="sn">{s.name}</span>
           <span class="meta mono">
             <span class="sig" aria-label="信号">{#each [1, 2, 3, 4] as b (b)}<i class:on={b <= bars(s.ping)} style="height:{b * 3 + 2}px"></i>{/each}</span>
@@ -242,6 +244,8 @@
             <span>{s.players ?? '—'}/{s.maxPlayers ?? '—'}{s.vac ? ' · VAC' : ''}</span>
           </span>
         </button>
+        <button class="icon-btn srv-copy" title="复制连接命令" aria-label={`复制 ${s.name} 的连接命令`} onclick={() => app.copyServer(s)}><Copy size={14}/></button>
+        </div>
       {/each}
     </aside>
   {/if}
@@ -416,10 +420,12 @@
   }
   .lh { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--fg-2); padding: 0 8px 6px; }
   .lh-sub { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--fg-3); }
-  .srv { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border-radius: 12px; text-align: left; transition: background var(--dur); }
+  .srv-row { display: flex; align-items: center; }
+  .srv { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border-radius: 12px; text-align: left; transition: background var(--dur); }
+  .srv-copy { flex: none; }
   .srv:hover:not(:disabled) { background: var(--hover); }
   .srv:disabled { cursor: default; opacity: 0.55; }
-  .sn { font-size: 13px; font-weight: 500; color: var(--fg); }
+  .sn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--fg); }
   .meta { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--fg-3); }
   .sig { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
   .sig i { width: 3px; border-radius: 1px; background: var(--line-strong); }

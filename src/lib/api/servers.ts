@@ -17,7 +17,8 @@ export const serverApi = {
   update: (id: string, label: string, gamePort: number | null) => call<Server[]>('update-server', { id, label, gamePort }),
   /** 整份覆盖保存合集布局；snapshot.serverLayout 原样返回 */
   saveLayout: (layout: ServerLayout, expected?: ServerLayout) => call<{ status: 'saved' }>('save-server-layout', { layout, ...(expected ? { expected } : {}) }),
-  /** 有受管外部平台时必须带 platformPlanId，返回 { taskId } */
+  connectRunning: (address: string) => call<{ status: 'requested' }>('connect-running-server', { address }, true),
+  /** 未运行时应用所选方案和启动方式，再启动并连接。 */
   connect: (id: string, profileId: string, mode: LaunchMode) =>
     call<{ status: 'requested'; pid?: number }>('connect-server', { id, profileId, mode }, true),
 };

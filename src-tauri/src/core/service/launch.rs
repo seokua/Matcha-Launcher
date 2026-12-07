@@ -115,6 +115,50 @@ pub(super) fn assert_clean(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn request_connection(
+    s: &Service,
+    root: &str,
+    address: &str,
+    processes: Vec<Value>,
+    ctx: &Context,
+) -> Result<Value> {
+    if game_process(root, processes).is_none() {
+        return Err(Error::new(
+            "game_not_running",
+            "游戏已退出，请刷新后再连接。",
+        ));
+    }
+    let endpoint = crate::Endpoint::parse(address)?;
+    ctx.check()?;
+    s.native(
+        "steam-connect",
+        json!({"url":format!("steam://connect/{}:{}", endpoint.host, endpoint.port)}),
+        ctx,
+    )?;
+    Ok(json!({"status":"requested"}))
+}
+
+pub(super) fn connect_running(
+    s: &Service,
+    settings: &Value,
+    p: &Value,
+    confirmation: &Value,
+    ctx: &Context,
+) -> Result<Value> {
+    approved(confirmation)?;
+    let root = s.require_root(settings, p)?;
+    let processes = s
+        .core
+        .call_native("game-processes", json!({}), Value::Null, ctx)?;
+    request_connection(
+        s,
+        &root,
+        text(p, "address"),
+        array(&processes["processes"]),
+        ctx,
+    )
+}
+
 fn launch(
     s: &Service,
     settings: &Value,
