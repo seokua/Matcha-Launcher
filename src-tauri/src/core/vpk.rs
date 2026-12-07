@@ -52,7 +52,7 @@ fn int(bytes: &[u8], at: usize) -> Result<u32> {
             .map_err(|_| invalid("VPK 条目被截断。"))?,
     ))
 }
-fn text(bytes: &[u8], at: &mut usize) -> Result<String> {
+fn text(bytes: &[u8], at: &mut usize, legacy_encoding: &mut bool) -> Result<String> {
     let remaining = bytes
         .get(*at..)
         .ok_or_else(|| invalid("VPK 目录被截断。"))?;
@@ -61,10 +61,20 @@ fn text(bytes: &[u8], at: &mut usize) -> Result<String> {
         .position(|b| *b == 0)
         .filter(|n| *n <= 4096)
         .ok_or_else(|| invalid("VPK 目录字符串有误。"))?;
-    let value =
-        std::str::from_utf8(&remaining[..len]).map_err(|_| invalid("VPK 资源路径编码有误。"))?;
+    let value = match std::str::from_utf8(&remaining[..len]) {
+        Ok(value) => value.to_owned(),
+        Err(_) => {
+            let (value, errors) =
+                encoding_rs::GB18030.decode_without_bom_handling(&remaining[..len]);
+            if errors {
+                return Err(invalid("VPK 资源路径编码有误。"));
+            }
+            *legacy_encoding = true;
+            value.into_owned()
+        }
+    };
     *at += len + 1;
-    Ok(value.into())
+    Ok(value)
 }
 fn decode(bytes: &[u8]) -> String {
     if bytes.starts_with(&[255, 254]) {
@@ -186,18 +196,19 @@ impl Vpk {
         let mut entries = BTreeMap::new();
         let mut volumes = BTreeMap::<PathBuf, u64>::new();
         let mut at = 0;
+        let mut legacy_encoding = false;
         loop {
-            let ext = text(&tree, &mut at)?;
+            let ext = text(&tree, &mut at, &mut legacy_encoding)?;
             if ext.is_empty() {
                 break;
             }
             loop {
-                let dir = text(&tree, &mut at)?;
+                let dir = text(&tree, &mut at, &mut legacy_encoding)?;
                 if dir.is_empty() {
                     break;
                 }
                 loop {
-                    let name = text(&tree, &mut at)?;
+                    let name = text(&tree, &mut at, &mut legacy_encoding)?;
                     if name.is_empty() {
                         break;
                     }
@@ -292,7 +303,7 @@ impl Vpk {
             size += stat.len();
             files.push((archive, stat.len()));
         }
-        let (metadata, warning) = if let Some(info) = entries.get("addoninfo.txt") {
+        let (metadata, mut warning) = if let Some(info) = entries.get("addoninfo.txt") {
             match info
                 .read(256 * 1024)
                 .and_then(|b| keyvalues::parse(&decode(&b)))
@@ -324,6 +335,12 @@ impl Vpk {
                 "包内未提供 addoninfo.txt，名称使用文件名。".into(),
             )
         };
+        if legacy_encoding {
+            if !warning.is_empty() {
+                warning.push('\n');
+            }
+            warning.push_str("VPK 资源路径含旧编码，已按 GB18030 读取。");
+        }
         let after = regular(&file)?;
         if before.len() != after.len() || before.modified()? != after.modified()? {
             return Err(Error::new("file_changed", "扫描期间 VPK 已变化，请刷新。"));
@@ -466,9 +483,9 @@ impl Vpk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture(resource: &str, data: &[u8]) -> Vec<u8> {
+    fn fixture(resource: &[u8], data: &[u8]) -> Vec<u8> {
         let mut tree = b"txt\0 \0".to_vec();
-        tree.extend_from_slice(resource.as_bytes());
+        tree.extend_from_slice(resource);
         tree.push(0);
         tree.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
         tree.extend_from_slice(&(data.len() as u16).to_le_bytes());
@@ -489,16 +506,92 @@ mod tests {
         let file = dir.path().join("mod.vpk");
         fs::write(
             &file,
-            fixture("addoninfo", br#""AddonInfo" { "addonTitle" "Campaign" }"#),
+            fixture(b"addoninfo", br#""AddonInfo" { "addonTitle" "Campaign" }"#),
         )
         .unwrap();
         assert_eq!(
             Vpk::open(&file).unwrap().preview().unwrap()["title"],
             "Campaign"
         );
-        fs::write(&file, fixture("../outside", b"escape")).unwrap();
+        fs::write(&file, fixture(b"../outside", b"escape")).unwrap();
         assert!(Vpk::open(&file).is_err());
-        fs::write(&file, &fixture("addoninfo", b"data")[..15]).unwrap();
+        fs::write(&file, &fixture(b"addoninfo", b"data")[..15]).unwrap();
         assert!(Vpk::open(&file).is_err());
+    }
+
+    #[test]
+    fn reads_legacy_paths_without_blocking_mod_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = dir.path().join("left4dead2");
+        fs::create_dir_all(content.join("addons")).unwrap();
+        let file = content.join("addons/mod.vpk");
+        let data = b"legacy resource";
+        fs::write(&file, fixture(b"summer_scent_2 - \xb8\xb1\xb1\xbe", data)).unwrap();
+        fs::write(
+            content.join("addonlist.txt"),
+            b"\"AddonList\" { \"mod.vpk\" \"0\" }",
+        )
+        .unwrap();
+        let ctx = Context::default();
+        let vpk = Vpk::open(&file).unwrap();
+        let entry = vpk.entry("summer_scent_2 - 副本.txt").unwrap();
+        let mut output = Vec::new();
+        assert_eq!(
+            entry.copy_to(&mut output, &ctx, true, |_| {}).unwrap(),
+            data.len() as u64
+        );
+        assert_eq!(output, data);
+        assert!(vpk.preview().unwrap()["warning"]
+            .as_str()
+            .unwrap()
+            .contains("GB18030"));
+
+        let scan = crate::mods::Mods::default()
+            .call(
+                "mod-scan",
+                &json!({"gameRoot":dir.path()}),
+                &Value::Null,
+                &ctx,
+            )
+            .unwrap();
+        let item = &scan["mods"][0];
+        assert_eq!(scan["mods"].as_array().unwrap().len(), 1);
+        assert_eq!(scan["writable"], true);
+        assert!(item["error"].is_null());
+        assert_eq!(item["enabled"], false);
+        assert_eq!(item["fileCount"], 1);
+
+        let mut corrupt = fixture(b"summer_scent_2 - \xb8\xb1\xb1\xbe", data);
+        let last_data = corrupt.len() - 4;
+        corrupt[last_data] ^= 1;
+        fs::write(&file, corrupt).unwrap();
+        let vpk = Vpk::open(&file).unwrap();
+        assert!(vpk
+            .entry("summer_scent_2 - 副本.txt")
+            .unwrap()
+            .copy_to(&mut std::io::sink(), &ctx, true, |_| {})
+            .is_err());
+    }
+
+    #[test]
+    fn preserves_utf8_and_rejects_invalid_legacy_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mod.vpk");
+        fs::write(&file, fixture("summer_scent_2 - 副本".as_bytes(), b"data")).unwrap();
+        let vpk = Vpk::open(&file).unwrap();
+        assert!(vpk.entry("summer_scent_2 - 副本.txt").is_some());
+        assert!(!vpk.preview().unwrap()["warning"]
+            .as_str()
+            .unwrap()
+            .contains("GB18030"));
+        for name in [
+            b"invalid\xff".as_slice(),
+            b"../\xb8\xb1\xb1\xbe",
+            b"/\xb8\xb1\xb1\xbe",
+            b"C:\\x\xb8\xb1\xb1\xbe",
+        ] {
+            fs::write(&file, fixture(name, b"data")).unwrap();
+            assert_eq!(Vpk::open(&file).err().unwrap().code, "invalid_vpk");
+        }
     }
 }

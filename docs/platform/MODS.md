@@ -2,6 +2,8 @@
 
 打开 **Mod** 页面。Matcha 扫描所选游戏的 `left4dead2/addons/*.vpk`、`addons/workshop/*.vpk` 和 `.matcha-library/workshop/` 独立库，读取包内 `addoninfo.txt`，显示名称、作者、版本、大小、资源数量和目录。
 
+包内资源路径优先读取 UTF-8，旧 GBK/GB18030 编码可正常识别并选入方案，详情显示旧编码提示。此过程不改写 VPK；非法路径、重复资源和越界数据仍拒绝解析，资源校验继续检查 CRC。
+
 `addonlist.txt` 支持 UTF-8、带 BOM 的 UTF-16LE，以及中文 Windows 常见的 GBK/GB18030 编码；导入和应用方案时沿用原编码，保留已有启停项、注释与顺序。
 
 ## 导入并启用
