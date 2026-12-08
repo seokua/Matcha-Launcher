@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createFixture, peFixture, vpkFixture, addonInfo, zipFixture } from './fixtures.mjs';
 import { verifyServerControls } from './servers.mjs';
 import { verifyWelcome, verifyL4nToggle } from './welcome.mjs';
+import { verifyMapExport } from './map-export.mjs';
 
 const project=fileURLToPath(new URL('../../',import.meta.url));
 const workshopNetwork=process.argv.includes('--workshop-network');
@@ -18,6 +19,7 @@ const revealOnly=process.argv.includes('--reveal');
 const workshopDownload=process.argv.includes('--workshop-download');
 const serverConnect=process.argv.includes('--server-connect');
 const welcomeOnly=process.argv.includes('--welcome');
+const mapExportOnly=process.argv.includes('--map-export');
 assert.ok(process.versions.bun,'Run this check with Bun');
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'matcha-desktop-smoke-'));
 const identifier='com.seokua.matcha.smoke'+randomUUID().replaceAll('-','');
@@ -57,7 +59,7 @@ try {
   console.log('Building isolated Tauri fixture');
   await run('cargo',['build','--manifest-path','src-tauri/Cargo.toml','--bin','matcha'],
     {...process.env,TAURI_CONFIG:override});
-  vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(vitePort),'--strictPort'],
+  vite=spawn(process.env.MATCHA_SMOKE_VITE_RUNTIME ?? process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(vitePort),'--strictPort'],
     {cwd:project,windowsHide:true,env:{...process.env,MATCHA_VITE_DESKTOP:'1'},stdio:['ignore','pipe','pipe']});
   vite.stdout.on('data',chunk=>{appErrors+='Vite: '+chunk;});
   vite.stderr.on('data',chunk=>{appErrors+='Vite: '+chunk;});
@@ -71,7 +73,7 @@ try {
   assert.ok(ready,'Vite did not start');
   const binary=path.resolve(project,process.env.CARGO_TARGET_DIR??'src-tauri/target','debug','matcha.exe');
   app=spawn(binary,['--tray'],{cwd:project,windowsHide:true,stdio:['ignore','ignore','pipe'],
-    env:{...process.env,BEACON_DATA_DIR:data,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+debugPort+' --remote-allow-origins=*'}});
+    env:{...process.env,BEACON_DATA_DIR:data,...(mapExportOnly?{BEACON_TEST_CLIPBOARD_TEXT:'https://steamcommunity.com/sharedfiles/filedetails/?id=121121759'}:{}),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+debugPort+' --remote-allow-origins=*'}});
   app.stderr.on('data',chunk=>{appErrors+=chunk;});
   console.log('Waiting for Tauri fixture');
   let target;
@@ -106,7 +108,10 @@ try {
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression});if(r.result?.exceptionDetails)throw Error(JSON.stringify(r));return r.result?.result?.value;};
   const ipc=(command,params={},approved=false)=>evaluate(`window.__TAURI_INTERNALS__.invoke('beacon_call',${JSON.stringify({command,params,confirmation:{approved,source:'user'}})})`);
   const browser=(action,params={})=>evaluate(`window.__TAURI_INTERNALS__.invoke('browser_call',${JSON.stringify({action,params})})`);
-  if(welcomeOnly) {
+  if(mapExportOnly) {
+    console.log('Checking selected Mod export, server trim and clipboard paste');
+    await verifyMapExport({ipc,evaluate,base,gameRoot:game.gameRoot});
+  } else if(welcomeOnly) {
     console.log('Checking welcome setup, summary, reopen and update failure messages');
     await verifyWelcome(evaluate,game.gameRoot,async name=>{
       const capture=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
@@ -251,7 +256,7 @@ try {
   assert.equal(app.exitCode,0,'Tauri did not exit gracefully');
   if(serverConnect) console.log(JSON.stringify({homepageConnection:true,serverListConnection:true,friendConnection:true,copyFallback:true,gameStatePreserved:true,gracefulExit:true}));
   if(welcomeOnly) console.log(JSON.stringify({welcomeIntro:true,gameEnvironment:true,appearance:true,summary:true,reopen:true,skip:true,updateFailureMessage:true,l4nToggle:true,nextLaunchCount:true,gracefulExit:true}));
-  if(!serverConnect&&!welcomeOnly) {
+  if(!serverConnect&&!welcomeOnly&&!mapExportOnly) {
   console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
   }
 } catch (error) {

@@ -20,7 +20,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import '../styles/discover.css';
   import { api } from '../api';
-  import { errorText } from '../api/bridge';
+  import { errorText, readClipboardText } from '../api/bridge';
   import { app, INBOX, mib } from '../stores/app.svelte';
   import { ratio } from '../stores/downloads.svelte';
   import { looksLikeWorkshop, looksLikeWorkshopId } from '../workshop';
@@ -66,6 +66,13 @@
   function submit() {
     if (looksLikeWorkshop(search) || looksLikeWorkshopId(search)) { dialog = search; return; }
     void browse({ search: search.trim(), page: 1 });
+  }
+  async function pasteLink() {
+    try {
+      const value = await readClipboardText();
+      if (!value.trim()) { app.toast('剪贴板没有文本，请先复制工坊链接'); dialog = ''; return; }
+      dialog = value;
+    } catch (e) { app.toast(errorText(e)); dialog = ''; }
   }
   async function show(item: WorkshopItem) {
     const request = ++detailSequence;
@@ -152,7 +159,7 @@
         <form class="search" onsubmit={(e) => { e.preventDefault(); submit(); }}>
           <Search size={15} /><input aria-label="搜索创意工坊" bind:value={search} maxlength="200" placeholder="搜索作品，或粘贴工坊链接 / ID" />
           {#if search}<kbd class="mono">Enter</kbd>{/if}
-          <button class="paste" type="button" data-sfx="open" onclick={() => (dialog = '')}><Link size={14} />粘贴链接</button>
+          <button class="paste" type="button" data-sfx="open" onclick={pasteLink}><Link size={14} />粘贴链接</button>
         </form>
         <button class="btn ghost" title="下载好的 Mod 先放在这里，整理后加入方案" onclick={goLibrary}><Inbox size={14} />新下载{#if inboxCount}<span class="num mono">{inboxCount}</span>{/if}</button>
       </div>

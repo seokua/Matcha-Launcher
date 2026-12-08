@@ -1,7 +1,7 @@
 import { call } from './bridge';
 import type { FavoriteCollection, FavoriteEdit, FavoriteReference } from '../types';
 import type { ConflictReviewSummary } from '../types';
-import type { LaunchConfiguration, LaunchMode, ModCreator, ModTask, ModSound, TrashEntry, WorkshopItem, WorkshopQuery, WorkshopPage, NativeLibrariesState, NativeLibraryPlan, NativeLibraryDownloadPlan, DllScreening, L4nPluginsState, L4nPluginPlan, PluginOverlayFields, IntakeResult, IntakeDetails, IntakeImportPlan } from '../types';
+import type { LaunchConfiguration, LaunchMode, ModCreator, ModTask, ModSound, TrashEntry, WorkshopItem, WorkshopGroup, WorkshopQuery, WorkshopPage, ModExportPreview, NativeLibrariesState, NativeLibraryPlan, NativeLibraryDownloadPlan, DllScreening, L4nPluginsState, L4nPluginPlan, PluginOverlayFields, IntakeResult, IntakeDetails, IntakeImportPlan } from '../types';
 import type { Category, Conflict, DxvkRuntime, GameInfo, Mod, ModMeta, PlatformPlugin, PlatformRuntime, Profile, Server, ServerLayout, SteamProfile } from '../types';
 
 export interface BrowserArchive { items: { name: string; size: number }[] }
@@ -42,6 +42,9 @@ export interface Snapshot {
   serverLayout?: ServerLayout;
 }
 export const api = {
+  modExportPreview: (ids: string[], name: string, mode: 'distribution' | 'server', gameRoot: string) => call<ModExportPreview>('mod-export-preview', { ids, name, mode, gameRoot }),
+  modExportStart: (preview: ModExportPreview, target: string, acknowledge: boolean) =>
+    call<{ taskId: string }>('mod-export-start', { ids: preview.selection.ids, name: preview.selection.title, mode: preview.selection.mode, gameRoot: preview.selection.gameRoot, signature: preview.signature, target, acknowledge }, true),
   dllSourceFetch: (url: string, type: 'github' | 'workshop') => call<{ sourceId: string; title: string; assets: { id: string; name: string; size: number | null }[] }>('dll-source-fetch', { url, type }),
   dllSourcePreview: (sourceId: string, assetId: string) => call<{planId:string; target:string; asset:{name:string;size:number|null}}>('dll-source-download-preview', {sourceId, assetId}),
   dllSourceDownload: (planId: string) => call<{ file: string; intake?: IntakeResult }>('dll-source-download', {planId}, true),
@@ -121,7 +124,7 @@ export const api = {
   revealPath: (path: string) =>call<{ status: 'opened' }>('reveal-path', { path }),
   modSounds: (id: string) => call<ModSound[]>('mod-sounds', { id }),
   modSound: (id: string, path: string) => call<{ mime: string; base64: string; durationMs?: number }>('mod-sound', { id, path }),
-  workshopResolve: (ids: string[]) => call<{ items: WorkshopItem[] }>('workshop-resolve', { ids }),
+  workshopResolve: (ids: string[]) => call<{ items: WorkshopItem[]; groups: WorkshopGroup[] }>('workshop-resolve', { ids }),
   workshopBrowse: (query: WorkshopQuery) => call<WorkshopPage>('workshop-browse', { ...query }),
   workshopDetail: (id: string) => call<WorkshopItem>('workshop-detail', { id }),
   workshopPreview: (id: string, size?: 'card' | 'detail', requestId?: string) =>

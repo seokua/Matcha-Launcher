@@ -56,7 +56,7 @@
   const older = $derived(Math.max(0, downloads.historyCount - downloads.recent.length - downloads.webRecent.length));
 
   const PAGE = 50;
-  const SRC = [['all', '全部'], ['mod', 'Mod 下载'], ['web', '网页文件'], ['extract', '解包'], ['pack', '打包']] as const;
+  const SRC = [['all', '全部'], ['mod', 'Mod 下载'], ['web', '网页文件'], ['extract', '解包'], ['pack', '打包'], ['export', '地图导出']] as const;
   const RES = [['all', '全部结果'], ['done', '成功'], ['failed', '失败'], ['canceled', '已取消']] as const;
   let q = $state('');
   let src = $state<(typeof SRC)[number][0]>('all');
@@ -264,7 +264,9 @@
       {#if !done}<span class="track" class:indet={r === null && t.state !== 'queued' && t.state !== 'paused'} class:queued={t.state === 'queued'} class:paused={t.state === 'paused'} class:stall={!!rate?.stalled} class:verify={t.state === 'verifying'}><span class="fill" style:transform="scaleX({r ?? 0})"></span></span>{/if}
     </div>
     <span class="ops">
-      {#if t.state === 'done' && t.kind === 'extract' && t.dir}
+      {#if t.state === 'done' && t.kind === 'export' && t.outputs?.length}
+        <button class="btn sm ghost" onclick={() => app.reveal(t.outputs![0])}><FolderOpen size={13}/>查看压缩包</button>
+      {:else if t.state === 'done' && t.kind === 'extract' && t.dir}
         {@const dir = t.dir}
         <button class="btn sm ghost" onclick={() => app.reveal(dir)}><FolderOpen size={13} />打开文件夹</button>
       {:else if t.state === 'done' && t.kind === 'pack' && t.output}

@@ -82,6 +82,8 @@ export type FavoriteEdit =
   | { action: 'move'; collectionId: string; targetId: string; after: boolean };
 
 export interface ModTask {
+  outputs?: string[];
+  exportMode?: 'distribution' | 'server';
   output?: string;
   favoriteImport?: boolean;
   taskId: string;
@@ -91,7 +93,7 @@ export interface ModTask {
   sourceId?: string;
   /** platform-* 是外部平台的下载、操作和带规则的启动，在插件页显示，不进 Mod 任务托盘。
    *  L4N / DXVK 按需下载、DLL 模组拉新版本也用 platform-download，sourceId 为 native:l4n / native:dxvk / plugin:<模组 ID> */
-  kind: 'extract' | 'pack' | 'download' | 'platform-download' | 'plugin-update' | 'dll-source-download';
+  kind: 'extract' | 'pack' | 'export' | 'download' | 'platform-download' | 'plugin-update' | 'dll-source-download';
   gameRoot: string;
   title: string;
   state: 'queued' | 'running' | 'paused' | 'verifying' | 'done' | 'failed' | 'canceled';
@@ -159,6 +161,20 @@ export interface WorkshopItem {
   subscriptions?: number;
   childCount?: number;
   hasPreview?: boolean;
+  relationStatus?: 'complete' | 'unverified';
+  relationWarning?: string;
+  candidates?: string[];
+}
+
+export interface WorkshopGroup {
+  rootId: string; title: string; kind: 'item' | 'collection'; memberIds: string[];
+  relationStatus: 'complete' | 'unverified'; warnings: string[];
+}
+export interface ModExportPreview {
+  selection: { ids: string[]; gameRoot: string; title: string; prefix: string; mode: 'distribution' | 'server' };
+  signature: string; totalBytes: number; zipParts: number | null;
+  files: { name: string; originalName: string; bytes: number; title: string; modId: string; server?: { keptBytes: number; removedBytes: number; removedFiles: number; dictionaries: { path: string; status: string; message?: string; sha256?: string }[] } }[];
+  warnings: string[]; needsAcknowledgment: boolean;
 }
 
 export interface WorkshopQuery {

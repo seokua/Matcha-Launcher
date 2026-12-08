@@ -285,6 +285,55 @@ pub(super) async fn details(config: &Config, ids: &[String], collection: bool) -
     Ok(json!(rows))
 }
 
+/// Single-ID parsing requests explicitly include dependencies, including an empty list.
+/// The detail endpoint only emits required_items when nonempty, which cannot prove absence.
+pub(super) async fn relation_metadata(config: &Config, ids: &[String]) -> Result<Value> {
+    let client = client_builder(config)
+        .timeout(config.timeout())
+        .build()
+        .map_err(|_| config.error())?;
+    let mut pending = tokio::task::JoinSet::new();
+    for id in ids {
+        let (client, config, id) = (client.clone(), config.clone(), id.clone());
+        pending.spawn(async move {
+            let result = async {
+                let response = client
+                    .post(format!("{}/parse", config.base()))
+                    .json(&[&id])
+                    .send()
+                    .await
+                    .map_err(|_| config.error())?;
+                let data = response_json(response, &config, 8 * 1024 * 1024).await?;
+                let row = data
+                    .as_array()
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|r| r["publishedfileid"].as_str() == Some(&id))
+                    })
+                    .cloned()
+                    .ok_or_else(|| Error::new("workshop_response", "关联接口返回的条目不匹配。"))?;
+                if row["result"] != 1 && !(row["result"] == 0 && row["file_type"] == 2) {
+                    return Err(Error::new(
+                        "workshop_response",
+                        "关联条目已移除、私密或读取失败。",
+                    ));
+                }
+                Ok::<_, Error>(row)
+            }
+            .await;
+            match result {
+                Ok(row) => row,
+                Err(e) => json!({"publishedfileid":id,"relationError":e.message}),
+            }
+        });
+    }
+    let mut rows = Vec::new();
+    while let Some(row) = pending.join_next().await {
+        rows.push(row.map_err(|_| config.error())?);
+    }
+    Ok(json!(rows))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Candidate {
     pub ip: String,

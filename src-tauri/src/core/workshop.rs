@@ -678,7 +678,7 @@ impl Workshop {
             }
             "workshop-download-stage" => self.download(p, known, ctx).await,
             "workshop-resolve" => tokio::time::timeout(
-                Duration::from_secs(45),
+                Duration::from_secs(150),
                 self.resolve(&ids(&p["ids"])?, known, &p["network"], ctx),
             )
             .await
@@ -951,17 +951,18 @@ impl Workshop {
         network: &Value,
         ctx: &Context,
     ) -> Result<Value> {
-        let deadline = Instant::now() + Duration::from_secs(45);
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut pending: VecDeque<_> = requested.iter().cloned().collect();
         let mut visited = HashSet::new();
         let mut items = Vec::new();
+        let config = Config::parse(network)?;
         while !pending.is_empty() {
             ctx.check()?;
             if Instant::now() >= deadline {
-                return Err(Error::new("workshop_network", "合集读取超时，请重试。"));
+                break;
             }
             let mut batch = Vec::new();
-            for _ in 0..50 {
+            for _ in 0..6 {
                 if let Some(id) = pending.pop_front() {
                     if visited.insert(id.clone()) {
                         batch.push(id);
@@ -973,52 +974,160 @@ impl Workshop {
             if batch.is_empty() {
                 continue;
             }
-            let raws = self.api("GetPublishedFileDetails", &batch, network).await?;
+            let raws = match self.api("GetPublishedFileDetails", &batch, network).await {
+                Ok(raws) => raws,
+                Err(e) => {
+                    ctx.check()?;
+                    for item_id in batch {
+                        items.push(json!({"id":item_id,"kind":"item","title":item_id,"appId":550,"author":"","sizeBytes":0,"downloadable":false,"inLibrary":false,"preview":null,"updatedAt":"","error":e.message,"relationStatus":"unverified","workshopUrl":format!("https://steamcommunity.com/sharedfiles/filedetails/?id={item_id}")}));
+                    }
+                    continue;
+                }
+            };
+            // The basic official endpoint lacks dependencies. Only supplemental metadata
+            // uses the selected community detail route; transfer settings remain unchanged.
+            let supplement = workshop_network::relation_metadata(&config, &batch)
+                .await
+                .ok();
             for item_id in batch {
                 ctx.check()?;
-                let raw = raws
+                let mut raw = raws
                     .as_array()
                     .expect("API results")
                     .iter()
                     .find(|raw| string(&raw["publishedfileid"]) == item_id)
                     .cloned()
                     .unwrap_or_else(|| json!({"publishedfileid":item_id,"result":9}));
+                let supplemental = supplement
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|r| string(&r["publishedfileid"]) == item_id)
+                    });
+                if supplemental.is_some_and(|r| r["file_type"] == 2) {
+                    raw["file_type"] = json!(2);
+                }
                 let mut item = describe(&raw, known);
-                if item["kind"] == "collection" && item.get("error").is_none() {
+                item["relationStatus"] = json!("complete");
+                let verified = supplemental
+                    .is_some_and(|r| r["relationError"].is_null() && relations(r).is_some());
+                let mut related = supplemental.and_then(relations).or_else(|| relations(&raw));
+                if !verified {
+                    item["relationStatus"] = json!("unverified");
+                }
+                if related.is_none() && item["kind"] == "collection" && item.get("error").is_none()
+                {
                     let results = self
                         .api(
                             "GetCollectionDetails",
                             std::slice::from_ref(&item_id),
                             network,
                         )
-                        .await?;
-                    let collection = &results[0];
-                    if collection["result"] != 1 {
-                        item["error"] = json!("合集内容暂时读取失败。");
-                        items.push(item);
-                        continue;
-                    }
-                    let children = children(collection, true);
+                        .await;
+                    related = match results {
+                        Ok(results) if results[0]["result"] == 1 => {
+                            Some(children(&results[0], true))
+                        }
+                        _ => None,
+                    };
+                }
+                if item.get("error").is_some() {
+                    item["relationStatus"] = json!("unverified");
+                }
+                if let Some(children) = related.filter(|_| item.get("error").is_none()) {
                     let unseen: Vec<_> = children
                         .iter()
                         .filter(|id| !visited.contains(*id) && !pending.contains(*id))
                         .cloned()
                         .collect();
                     if visited.len() + pending.len() + unseen.len() > 1000 {
-                        return Err(Error::new(
-                            "collection_too_large",
-                            "展开条目超过 1000 个，请选择更小的合集。",
-                        ));
+                        item["relationStatus"] = json!("unverified");
+                        item["relationWarning"] =
+                            json!("关联条目超过 1000 个，请拆分链接后补充解析。");
+                    } else {
+                        pending.extend(unseen);
                     }
-                    pending.extend(unseen);
                     item["children"] = json!(children);
                 }
+                if item["relationStatus"] == "unverified"
+                    && item.get("error").is_none()
+                    && item.get("relationWarning").is_none()
+                {
+                    item["relationWarning"]=json!("关联详情未能读取，请重试或切换社区 API 线路；当前结果可能缺少 Part 或音频。");
+                }
+                item["candidates"] = json!(candidate_links(text_description(&raw), &item_id));
                 item["hasPreview"] = json!(!string(&raw["preview_url"]).is_empty());
                 items.push(item);
             }
         }
-        Ok(json!({"items":items}))
+        Ok(json!({"groups":resolved_groups(requested,&items),"items":items}))
     }
+}
+
+fn text_description(raw: &Value) -> &str {
+    raw["description"].as_str().unwrap_or_default()
+}
+
+fn relations(raw: &Value) -> Option<Vec<String>> {
+    let mut found = false;
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for key in ["children", "child_items", "required_items"] {
+        if let Some(rows) = raw[key].as_array() {
+            found = true;
+            for row in rows {
+                let value = if row.is_string() {
+                    string(row)
+                } else {
+                    string(
+                        row.get("publishedfileid")
+                            .or_else(|| row.get("id"))
+                            .unwrap_or(&Value::Null),
+                    )
+                };
+                if id(&value) && seen.insert(value.clone()) {
+                    result.push(value);
+                }
+            }
+        }
+    }
+    found.then_some(result)
+}
+
+fn candidate_links(description: &str, own: &str) -> Vec<String> {
+    static LINKS: OnceLock<Regex> = OnceLock::new();
+    let re = LINKS.get_or_init(||Regex::new(r#"(?i)steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/?[^\s\]\)\"<>]*?[?&]id=(\d+)"#).expect("Workshop links"));
+    let mut seen = HashSet::new();
+    re.captures_iter(description)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_owned()))
+        .filter(|s| id(s) && s != own && seen.insert(s.clone()))
+        .take(100)
+        .collect()
+}
+
+fn resolved_groups(requested: &[String], items: &[Value]) -> Vec<Value> {
+    let by_id: HashMap<_, _> = items
+        .iter()
+        .map(|item| (string(&item["id"]), item))
+        .collect();
+    requested.iter().map(|root| {
+        let mut pending=VecDeque::from([root.clone()]); let mut seen=HashSet::new(); let mut members=Vec::new(); let mut warnings=Vec::new();
+        while let Some(id)=pending.pop_front() {
+            if !seen.insert(id.clone()) { continue; }
+            if let Some(item)=by_id.get(&id) {
+                if item["relationStatus"]!="complete" { warnings.push(item["relationWarning"].as_str().or_else(||item["error"].as_str()).unwrap_or("关联信息未核实").to_owned()); }
+                if item["kind"]!="collection" { members.push(id.clone()); }
+                if let Some(children)=item["children"].as_array() { pending.extend(children.iter().filter_map(Value::as_str).map(str::to_owned)); }
+            } else {
+                members.push(id.clone()); warnings.push(format!("条目 {id} 未完成读取，请补充解析。"));
+            }
+        }
+        warnings.extend(crate::mod_exports::part_gaps(&json!({"members":members.iter().filter_map(|id|by_id.get(id)).map(|item|json!({"title":item["title"],"selected":true})).collect::<Vec<_>>()})));
+        warnings.sort(); warnings.dedup();
+        let main=by_id.get(root);
+        json!({"rootId":root,"title":main.map(|m|string(&m["title"])).unwrap_or(root.clone()),"kind":main.map(|m|string(&m["kind"])).unwrap_or("item".into()),"memberIds":members,"relationStatus":if warnings.is_empty(){"complete"}else{"unverified"},"warnings":warnings})
+    }).collect()
 }
 
 fn children(raw: &Value, unique: bool) -> Vec<String> {
@@ -1431,6 +1540,30 @@ fn jpeg_thumbnail(bytes: &[u8], width: u32, height: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dependency_graph_preserves_shared_members_cycles_and_missing_items() {
+        assert_eq!(relations(&json!({})), None);
+        assert_eq!(relations(&json!({"children":[]})), Some(vec![]));
+        assert_eq!(
+            relations(
+                &json!({"children":[{"publishedfileid":"123"}],"required_items":[{"id":"123"},{"publishedfileid":"18446744073709551615"}]})
+            ),
+            Some(vec!["123".into(), "18446744073709551615".into()])
+        );
+        let items = vec![
+            json!({"id":"1","kind":"item","title":"Map Part 1","children":["2","3"],"relationStatus":"complete"}),
+            json!({"id":"2","kind":"item","title":"Map Part 2","children":["1","3"],"relationStatus":"complete"}),
+            json!({"id":"3","kind":"item","title":"Audio","children":[],"relationStatus":"complete"}),
+        ];
+        let groups = resolved_groups(&["1".into(), "2".into()], &items);
+        assert_eq!(groups[0]["memberIds"], json!(["1", "2", "3"]));
+        assert_eq!(groups[1]["memberIds"], json!(["2", "1", "3"]));
+        assert_eq!(groups[0]["relationStatus"], "complete");
+        let missing = resolved_groups(&["1".into()], &items[..1]);
+        assert_eq!(missing[0]["relationStatus"], "unverified");
+        assert_eq!(missing[0]["memberIds"], json!(["1", "2", "3"]));
+        assert_eq!(candidate_links("[url=https://steamcommunity.com/sharedfiles/filedetails/?id=2]Part 2[/url] https://steamcommunity.com/sharedfiles/filedetails?id=3", "1"),vec!["2","3"]);
+    }
     #[test]
     fn accelerated_pages_preserve_collections_and_fifty_item_pagination() {
         let params = json!({"page":2,"kind":"collection","sort":"mostrecent","tag":"Map"});

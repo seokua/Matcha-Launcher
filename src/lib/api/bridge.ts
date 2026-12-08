@@ -10,6 +10,9 @@ let events: Promise<void> | undefined;
 const emit = (event: BridgeEvent) => listeners.forEach(fn => fn(event));
 
 export const desktop = isTauri();
+export async function readClipboardText(): Promise<string> {
+  return desktop ? invoke<string>('clipboard_text_read') : navigator.clipboard.readText();
+}
 export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   return typeof error === 'string' ? error : '操作失败，请刷新状态后重试。';

@@ -20,7 +20,7 @@ use windows::{
                 CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
                 OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
             },
-            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+            Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
             Ole::{IDropSource, OleInitialize, OleUninitialize, DROPEFFECT_COPY},
         },
         UI::Shell::{
@@ -31,6 +31,30 @@ use windows::{
 };
 
 const CF_HDROP: u32 = 15;
+
+pub fn text() -> Result<String, String> {
+    let _clipboard = Clipboard::open(None)?;
+    unsafe {
+        if IsClipboardFormatAvailable(13).is_err() {
+            return Ok(String::new());
+        }
+        let handle = GetClipboardData(13).map_err(|e| e.to_string())?;
+        let global = HGLOBAL(handle.0);
+        let bytes = GlobalSize(global);
+        if bytes == 0 || bytes > 2 * 1024 * 1024 {
+            return Err("剪贴板文本过大，请手动粘贴需要的链接。".into());
+        }
+        let pointer = GlobalLock(global).cast::<u16>();
+        if pointer.is_null() {
+            return Err("无法读取剪贴板，请重试。".into());
+        }
+        let slice = std::slice::from_raw_parts(pointer, bytes / 2);
+        let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+        let value = String::from_utf16_lossy(&slice[..end]);
+        let _ = GlobalUnlock(global);
+        Ok(value)
+    }
+}
 
 struct Clipboard;
 impl Clipboard {

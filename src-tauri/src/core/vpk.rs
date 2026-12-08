@@ -88,6 +88,7 @@ fn decode(bytes: &[u8]) -> String {
 
 #[derive(PartialEq, Eq)]
 pub struct Entry {
+    raw_names: [Vec<u8>; 3],
     pub path: String,
     pub crc: u32,
     pub size: u64,
@@ -97,6 +98,9 @@ pub struct Entry {
     preload: Vec<u8>,
 }
 impl Entry {
+    pub(super) fn raw_names(&self) -> (&[u8], &[u8], &[u8]) {
+        (&self.raw_names[0], &self.raw_names[1], &self.raw_names[2])
+    }
     pub fn copy_to(
         &self,
         output: &mut impl Write,
@@ -198,17 +202,23 @@ impl Vpk {
         let mut at = 0;
         let mut legacy_encoding = false;
         loop {
+            let ext_start = at;
             let ext = text(&tree, &mut at, &mut legacy_encoding)?;
+            let raw_ext = tree[ext_start..at - 1].to_vec();
             if ext.is_empty() {
                 break;
             }
             loop {
+                let dir_start = at;
                 let dir = text(&tree, &mut at, &mut legacy_encoding)?;
+                let raw_dir = tree[dir_start..at - 1].to_vec();
                 if dir.is_empty() {
                     break;
                 }
                 loop {
+                    let name_start = at;
                     let name = text(&tree, &mut at, &mut legacy_encoding)?;
+                    let raw_name = tree[name_start..at - 1].to_vec();
                     if name.is_empty() {
                         break;
                     }
@@ -277,6 +287,7 @@ impl Vpk {
                     entries.insert(
                         key,
                         Entry {
+                            raw_names: [raw_ext.clone(), raw_dir.clone(), raw_name],
                             path,
                             crc,
                             size: length + preload_len as u64,

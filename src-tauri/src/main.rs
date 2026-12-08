@@ -189,6 +189,25 @@ async fn beacon_call(
 }
 
 #[tauri::command]
+async fn clipboard_text_read(webview: tauri::Webview) -> Result<String, String> {
+    browser::require_shell(&webview)?;
+    #[cfg(debug_assertions)]
+    if let Ok(text) = std::env::var("BEACON_TEST_CLIPBOARD_TEXT") {
+        return Ok(text);
+    }
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(clipboard::text)
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(String::new())
+    }
+}
+
+#[tauri::command]
 async fn mod_clipboard_read(webview: tauri::Webview) -> Result<Vec<PathBuf>, String> {
     browser::require_shell(&webview)?;
     #[cfg(windows)]
@@ -442,6 +461,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             mod_clipboard_read,
+            clipboard_text_read,
             mod_clipboard_write,
             mod_drag_out,
             vpk_drop::take_vpk_drops,

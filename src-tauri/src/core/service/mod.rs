@@ -3,6 +3,7 @@ mod friends;
 mod gamemaps;
 mod launch;
 mod libraries;
+mod mod_export;
 mod mods;
 mod network;
 mod plugins;
@@ -434,6 +435,9 @@ impl Service {
         settings: &Value,
         ctx: &Context,
     ) -> Result<Value> {
+        if command.starts_with("mod-export-") {
+            return self.mod_export_command(command, p, confirmation, settings, ctx);
+        }
         if let Some(result) = recycle::command(self, command, p, confirmation, settings, ctx) {
             return result;
         }
@@ -714,6 +718,9 @@ impl Service {
         self.storage.layout()
     }
     pub(super) fn run_task(&self, task: &Value, ctx: &Context) -> Result<Value> {
+        if task["kind"] == "export" {
+            return self.mod_export_task(task, ctx);
+        }
         if task["kind"] == "plugin-update" {
             return self.updates.download(self, &task["request"], ctx);
         }

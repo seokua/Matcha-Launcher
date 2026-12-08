@@ -3,13 +3,13 @@
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Layers from '@lucide/svelte/icons/layers';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { api } from '../api';
   import { errorText } from '../api/bridge';
   import { app, mib } from '../stores/app.svelte';
-  import { parseWorkshopIds } from '../workshop';
-  import type { WorkshopItem } from '../types';
+  import { parseWorkshopIds, descendants } from '../workshop';
+  import type { WorkshopItem, WorkshopGroup } from '../types';
   import WorkDialog from './WorkDialog.svelte';
   import WorkshopThumb from './WorkshopThumb.svelte';
 
@@ -21,25 +21,39 @@
   const ids = $derived(parseWorkshopIds(text));
   let phase = $state<'edit' | 'resolving' | 'list' | 'sending'>('edit');
   let items = $state<WorkshopItem[]>([]);
+  let groups = $state<WorkshopGroup[]>([]);
   let asked = $state<string[]>([]);
   let error = $state('');
   const checked = new SvelteSet<string>();
 
-  onMount(() => {
-    if (initial && ids.length) void resolve();
+  let generation = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => { generation++; clearTimeout(timer); });
+  $effect(() => {
+    const value = text;
+    generation++;
+    clearTimeout(timer);
+    if (untrack(() => phase) === 'sending') return;
+    untrack(() => { phase = 'edit'; error = ''; items = []; groups = []; checked.clear(); });
+    if (!parseWorkshopIds(value).length) return;
+    timer = setTimeout(() => void resolve(), 450);
+    return () => clearTimeout(timer);
   });
 
   async function resolve() {
     const list = ids.slice(0, 100);
-    if (!list.length || phase === 'resolving') return;
+    if (!list.length || phase === 'resolving' || phase === 'sending') return;
+    clearTimeout(timer);
+    const token = ++generation;
     phase = 'resolving'; error = '';
     try {
       const r = await api.workshopResolve(list);
-      items = r.items; asked = list;
+      if (token !== generation) return;
+      items = r.items; groups = r.groups; asked = list;
       checked.clear();
       for (const it of items) if (it.downloadable) checked.add(it.id);
       phase = 'list';
-    } catch (e) { error = errorText(e); phase = 'edit'; }
+    } catch (e) { if (token === generation) { error = errorText(e); phase = 'edit'; } }
   }
 
   // 按粘贴顺序排；合集下面缩进列出它的条目，每个条目只出现一次
@@ -58,24 +72,25 @@
     return out;
   });
   const downloadable = $derived(items.filter((i) => i.downloadable));
-  const pickedSize = $derived(items.filter((i) => checked.has(i.id)).reduce((n, i) => n + i.sizeBytes, 0));
-  // 后端队列最多 32 个未结束的任务
-  const room = $derived(Math.max(0, 32 - app.tasks.filter((t) => !['done', 'failed', 'canceled'].includes(t.state)).length));
-  const over = $derived(checked.size > room);
+  const toDownload = $derived(items.filter(i => i.downloadable && checked.has(i.id)));
+  const pickedSize = $derived(toDownload.reduce((n, i) => n + i.sizeBytes, 0));
 
   function toggle(id: string) { if (checked.has(id)) checked.delete(id); else checked.add(id); }
   /** 合集的勾选框：勾上 / 取消它下面全部可下载的条目 */
-  function childrenOf(it: WorkshopItem) { return (it.children ?? []).filter((id) => items.find((x) => x.id === id)?.downloadable); }
+  function childrenOf(it: WorkshopItem) { return descendants(it, items).filter((id) => items.some(x => x.id === id && x.downloadable)); }
   function toggleCollection(it: WorkshopItem) {
     const kids = childrenOf(it);
     const all = kids.length > 0 && kids.every((id) => checked.has(id));
     for (const id of kids) if (all) checked.delete(id); else checked.add(id);
   }
   async function download() {
-    if (!checked.size || over) return;
+    if (!toDownload.length) return;
     phase = 'sending';
-    const n = await app.downloadWorkshop(items.filter((i) => checked.has(i.id)).map((i) => i.id));
-    if (n) onclose(); else phase = 'list';
+    try {
+      const n = await app.downloadWorkshop(toDownload.map(i => i.id));
+      if (n) { app.toast(`已加入 ${n} 个文件，下载后在 Mod 页多选打包导出`); onclose(); }
+      else phase = 'list';
+    } catch (e) { error = errorText(e); phase = 'list'; }
   }
   const date = (iso: string) => (iso ? iso.slice(0, 10) : '');
   async function copy(url: string) {
@@ -86,7 +101,7 @@
   }
 </script>
 
-<WorkDialog title="从创意工坊下载" lead="单个条目和合集链接都可以批量读取。" wide locked={phase === 'sending'} {onclose}>
+<WorkDialog title="从创意工坊下载" lead="粘贴后自动读取主文件、合集和已声明依赖，核对后选择下载。" wide locked={phase === 'sending'} {onclose}>
   {#snippet symbol()}<Link size={22} />{/snippet}
   {#if phase === 'edit' || phase === 'resolving'}
     <div class="body">
@@ -107,6 +122,15 @@
         </button>
       {/if}
     </div>
+    {#if error}<p class="err" role="alert">{error}</p>{/if}
+    <div class="groups">
+      {#each groups as group (group.rootId)}
+        <div class="source-group">
+          <strong>{group.title} · {group.memberIds.length} 个文件</strong>
+          {#if group.relationStatus === 'unverified'}<p class="err">{group.warnings.join('；')}</p>{:else}<small>已读取全部已声明关联；作者未列出的文件可补充链接。</small>{/if}
+        </div>
+      {/each}
+    </div>
     <div class="list">
       {#each rows as { item: it, depth } (it.id)}
         {@const coll = it.kind === 'collection'}
@@ -126,6 +150,8 @@
               <span class="mono id"> · {it.id}</span>
             </span>
             {#if it.reason && !coll}<span class="why" class:bad={!!it.error}>{it.inLibrary ? '已在库中' : it.reason}</span>{/if}
+            {#if it.children?.length && !coll}<span class="why">关联 {it.children.length} 项，取消必需文件可能导致地图缺少资源</span>{/if}
+            {#if it.candidates?.length}<span class="why">作者说明中的候选链接：{#each it.candidates as candidate}<button class="btn sm ghost" onclick={(e) => { e.preventDefault(); text = [...asked, candidate].map(id => `https://steamcommunity.com/sharedfiles/filedetails/?id=${id}`).join('\n'); phase = 'edit'; }}>补充解析 #{candidate}</button>{/each}</span>{/if}
           </span>
           {#if !it.downloadable && !coll && !it.inLibrary}
             <button class="icon-btn" type="button" title="复制工坊链接，到 Steam 里查看" aria-label="复制链接" onclick={(e) => { e.preventDefault(); void copy(it.workshopUrl); }}><Link size={13} /></button>
@@ -142,10 +168,10 @@
         {#if phase === 'resolving'}<LoaderCircle size={14} class="spin" />正在读取…{:else}{ids.length ? '读取 ' + Math.min(ids.length, 100) + ' 项' : '读取链接'}{/if}
       </button>
     {:else}
-      <span class="note" class:warn={over}>{over ? `下载队列还能放 ${room} 项，请少选一些` : '下载后在 Mod 页的「新下载」里整理'}</span>
+      <span class="note">下载后在 Mod 页选中一个或多个文件，命名打包导出</span>
       <button class="btn ghost" type="button" disabled={phase === 'sending'} onclick={onclose}>取消</button>
-      <button class="btn primary" type="button" disabled={!checked.size || over || phase === 'sending'} onclick={download}>
-        {#if phase === 'sending'}<LoaderCircle size={14} class="spin" />{/if}下载 {checked.size} 项{checked.size ? ` · ${mib(pickedSize)}` : ''}
+      <button class="btn primary" type="button" disabled={!toDownload.length || phase === 'sending'} onclick={download}>
+        {#if phase === 'sending'}<LoaderCircle size={14} class="spin" />{/if}下载 {toDownload.length} 项 · {mib(pickedSize)}
       </button>
     {/if}
   {/snippet}
@@ -153,6 +179,9 @@
 
 <style>
   .btn:disabled, .icon-btn:disabled { opacity: .4; cursor: default; pointer-events: none; }
+  .groups { display: grid; gap: 8px; margin-bottom: 10px; }
+  .source-group { display: grid; gap: 5px; padding: 10px; border-radius: 10px; background: var(--md-surface-container-low); }
+  .source-group small { color: var(--fg-2); }
   .body, .paste { display: grid; gap: 8px; }
   textarea { width: 100%; min-height: 125px; resize: vertical; padding: 10px 12px; font: 13px/1.65 var(--font-mono); background: var(--md-surface-container-low); }
   .note.warn, .err { color: var(--danger); }

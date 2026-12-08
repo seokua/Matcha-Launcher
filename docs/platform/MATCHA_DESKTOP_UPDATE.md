@@ -1,10 +1,10 @@
-# Matcha 0.1.8
+# Matcha 0.1.9
 
-- 启动方式统一为「L4N 平台 / Steam 平台」，使用「Mod 方案」文案；启动按钮下显示当前方案名，默认显示「默认方案」。
-- Steam 平台跳过 L4N 和依赖它的 DLL，保留所选 Mod 方案、现有 CFG 与渲染设置；加载开关显示关闭并禁用，切回 L4N 平台后恢复原偏好。修复开关状态和下次加载数量不同步。
-- 恢复欢迎页与「开始设置」、游戏环境检测、配色及壁纸选择、设置摘要，支持跳过和重新打开。
-- 检查更新失败时显示简洁的 GitHub 与 HTTP 状态提示，不再展示请求 URL 和原始异常。
+- 发现页“粘贴链接”读取系统剪贴板并自动解析工坊链接，展开合集和已声明依赖，默认选中可下载文件，跳过已有文件。Part 缺项或关联读取失败时显示提示，支持补充作者说明中的链接。
+- Mod 页支持选中一个或多个 VPK，输入名称后导出完整分发包或服务器精简包；预览原文件名和成品名称，本地 VPK、分类、收藏和方案保持不变。
+- ZIP 直接保存到所选目录，包内只有命名后的 VPK，不生成额外目录或说明文件；同名压缩包自动加编号，原生分卷保持配套。
+- 服务器精简保留地图、导航、脚本和碰撞资源，检查并提示缺失字典；每个 ZIP 不超过 2 GiB，必要时生成多个独立包，需要全部上传。导出任务支持进度、取消、重试和成品定位。
 
-下载 `Matcha_0.1.8_x64-setup.exe`，运行安装程序后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
+下载 `Matcha_0.1.9_x64-setup.exe`，运行安装程序后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
 
-[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.8/docs/platform/MATCHA_DESKTOP.md)
+[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.9/docs/platform/MATCHA_DESKTOP.md)

@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.8**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.9**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
 ## 使用
 
@@ -11,6 +11,8 @@ Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。�
 - DLL 危险筛查、来源与补充资料；缓存清理和存储搬家。
 
 工坊链接先显示可下载条目，封面随后加载。取消立即更新状态，重试回到队尾；工坊传输断流后自动重连并尝试按字节位置继续，最多重连两次。手动暂停、取消后的重试仍从头下载。
+
+发现页“粘贴链接”读取剪贴板并自动展开已声明依赖，选中所需文件下载。Mod 页多选或右键支持命名导出完整分发包、服务器精简包；ZIP 直接保存到所选目录，包内仅包含 VPK，本地原件和方案保留。服务器 ZIP 超过单包 2 GiB 时生成多个独立包，精简保留 BSP 和碰撞资源，并提示缺失字典。
 
 游戏运行时，首页收藏、服务器列表与好友加入通过 Steam 提交连接请求，沿用当前游戏配置；各入口保留复制命令。游戏未运行时按所选方案启动并连接。
 

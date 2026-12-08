@@ -56,7 +56,7 @@ export function taskLine(t: ModTask): string {
     case 'queued': { const n = queuePosition(t); return `排队中${n ? ` · 第 ${n} 位` : ''}${other}`; }
     case 'running': {
       const p = progressText(t);
-      return `${t.kind === 'download' ? (t.phase === 'reconnecting' ? '重连中' : t.done ? '下载中' : '连接中') : t.kind === 'pack' ? '打包中' : '解包中'}${p ? ` · ${p}` : ''}${other}`;
+      return `${t.kind === 'download' ? (t.phase === 'reconnecting' ? '重连中' : t.done ? '下载中' : '连接中') : t.kind === 'export' ? t.phase === 'trimming' ? '精简中' : '导出中' : t.kind === 'pack' ? '打包中' : '解包中'}${p ? ` · ${p}` : ''}${other}`;
     }
     case 'verifying': return `校验中${progressText(t) ? ` · ${progressText(t)}` : ''}${other}`;
     case 'paused': {
@@ -64,7 +64,7 @@ export function taskLine(t: ModTask): string {
       const redo = !t.resumable && t.done > 0 ? (t.kind === 'extract' ? '继续会重新解包' : '继续会重新下载') : '';
       return ['已暂停', progressText(t), redo].filter(Boolean).join(' · ') + other;
     }
-    case 'done': return t.kind === 'pack' ? (t.output ? `已打包到桌面 · ${t.fileCount} 个资源` : t.warning || `已打包并导入 · ${t.fileCount} 个资源`) + other
+    case 'done': return t.kind === 'export' ? `已导出 ${t.fileCount ?? 0} 个 VPK${t.outputs?.length ? ` · ${t.outputs.length} 个 ZIP` : ''}` : t.kind === 'pack' ? (t.output ? `已打包到桌面 · ${t.fileCount} 个资源` : t.warning || `已打包并导入 · ${t.fileCount} 个资源`) + other
       : t.kind === 'download' ? ['已下载', ...doneStats(t)].join(' · ') + other : `已解包到「${t.dir ? baseName(t.dir) : '桌面'}」${t.fileCount ? ` · ${t.fileCount} 个文件` : ''}${other}`;
     case 'failed': return `失败：${t.error?.message ?? '未知错误'}`;
     case 'canceled': return '已取消';
@@ -88,7 +88,7 @@ class Downloads {
   fresh = new SvelteSet<string>();
 
   /** 只管 Mod 的下载和解包；外部平台任务在插件页显示 */
-  tasks = $derived(app.tasks.filter((t) => ['download', 'extract', 'pack'].includes(t.kind))
+  tasks = $derived(app.tasks.filter((t) => ['download', 'extract', 'pack', 'export'].includes(t.kind))
     .sort((a, b) => rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt)));
   active = $derived(this.tasks.filter((t) => !ended(t)));
   /** 排队、运行、校验中的；暂停的不占名额，也不算进速度、进度和角标 */

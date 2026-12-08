@@ -158,6 +158,55 @@ fn running_connections_submit_only_a_validated_steam_url() {
 }
 
 #[test]
+fn selected_mod_export_preserves_all_local_settings_and_rejects_stale_inputs() {
+    let (dir, service, root) = fixture();
+    let file = root.join("left4dead2/addons/map.vpk");
+    crate::mod_exports::fixture_vpk(&file, b"unchanged map", false);
+    let original = fs::read(&file).unwrap();
+    let settings = service.settings().unwrap();
+    let request = json!({"ids":["map.vpk"],"name":"测试地图","mode":"distribution"});
+    let preview = call(&service, "mod-export-preview", request.clone()).unwrap();
+    assert_eq!(preview["files"].as_array().unwrap().len(), 1);
+    let target = dir.path().join("exports");
+    fs::create_dir(&target).unwrap();
+    let mut start = request.clone();
+    start["signature"] = preview["signature"].clone();
+    start["target"] = json!(root.join("left4dead2/addons"));
+    assert_eq!(
+        call(&service, "mod-export-start", start.clone())
+            .unwrap_err()
+            .code,
+        "unsafe_export_target"
+    );
+    start["target"] = json!(target);
+    let task = call(&service, "mod-export-start", start.clone()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let tasks = service.tasks.list().unwrap();
+        let current = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["taskId"] == task["taskId"])
+            .unwrap();
+        if current["state"] == "done" {
+            break;
+        }
+        assert_ne!(current["state"], "failed", "{current}");
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(service.settings().unwrap(), settings);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    crate::mod_exports::fixture_vpk(&file, b"updated map", false);
+    assert_eq!(
+        call(&service, "mod-export-start", start).unwrap_err().code,
+        "file_changed"
+    );
+    service.close();
+}
+
+#[test]
 fn running_connection_requires_confirmation_and_does_not_launch_an_exited_game() {
     let (_dir, service, _) = fixture();
     assert_eq!(
