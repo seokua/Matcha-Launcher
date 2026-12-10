@@ -497,7 +497,7 @@ impl Service {
             "set-launch-mode" => {
                 let spec = self.core.call_native(
                     "game-launch-spec",
-                    json!({"mode":p["mode"],"settings":settings["gameSettings"]}),
+                    json!({"mode":p["mode"],"settings":settings["gameSettings"],"gameRoot":self.root(settings)?}),
                     Value::Null,
                     ctx,
                 )?;
@@ -577,7 +577,7 @@ impl Service {
     fn game_settings_reply(&self, settings: &Value, ctx: &Context) -> Result<Value> {
         self.core.call_native(
             "game-settings-preview",
-            json!({"settings":settings["gameSettings"]}),
+            json!({"settings":settings["gameSettings"],"gameRoot":self.root(settings)?}),
             Value::Null,
             ctx,
         )
@@ -626,7 +626,7 @@ impl Service {
         let trash = self.trash(settings, &root, ctx)?;
         let result: Result<Value> = Ok(
             json!({"game":{"installed":!inspection.is_null(),"root":root,"steamId":"550","build":"—","running":process.is_some(),"pid":process.as_ref().map(|p|p["pid"].clone()),"startedAt":process.as_ref().map(|p|p["startedAt"].clone())},
-            "launch":self.core.call_native("game-launch-spec",json!({"mode":*self.mode.lock().map_err(|_| Error::new("service_poisoned","启动设置需要重启。"))?,"settings":settings["gameSettings"]}),Value::Null,ctx)?,
+            "launch":self.core.call_native("game-launch-spec",json!({"mode":*self.mode.lock().map_err(|_| Error::new("service_poisoned","启动设置需要重启。"))?,"settings":settings["gameSettings"],"gameRoot":root}),Value::Null,ctx)?,
             "installations":array(&discovery["games"]).into_iter().map(|g|json!({"root":g["gameRoot"],"build":g["build"]})).collect::<Vec<_>>(),
             "runtime":{"installed":inspection["platform"]["status"]=="installed","status":inspection["platform"]["status"].as_str().unwrap_or("absent"),"version":inspection["platform"]["version"].as_str().unwrap_or("—"),"dir":"bin\\l4p","apiVersion":"1","connected":false,"phase":"render-init","pendingOperations":inspection["pendingOperations"]},
             "dxvk":{"installed":!inspection["dxvk"].is_null(),"enabled":false,"version":"—","dll":"","configured":false},"plugins":[],"availablePlugins":[],

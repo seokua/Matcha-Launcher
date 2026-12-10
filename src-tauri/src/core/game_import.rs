@@ -353,9 +353,10 @@ fn launch_changes(before: &Value, next: &Value) -> Vec<Value> {
         (a != b).then(|| json!({"field":field,"label":label,"before":a,"after":b,"beforeText":describe(field,&a),"afterText":describe(field,&b)}))
     }).collect()
 }
-fn effective(settings: &Value) -> Result<Value> {
+fn effective(settings: &Value, root: &str) -> Result<Value> {
+    let auto_vulkan = !root.is_empty() && crate::render::auto_vulkan(Path::new(root))?;
     Ok(
-        json!({"modded":game_settings::launch_spec("modded",None,Some(settings))?["launchOptions"],"clean":game_settings::launch_spec("clean",None,Some(settings))?["launchOptions"]}),
+        json!({"modded":game_settings::launch_spec_with_render("modded",None,Some(settings),auto_vulkan)?["launchOptions"],"clean":game_settings::launch_spec_with_render("clean",None,Some(settings),auto_vulkan)?["launchOptions"]}),
     )
 }
 fn managed_text(config: &Value) -> String {
@@ -559,7 +560,8 @@ impl Imports {
         self.plans.retain(|_, plan| plan.created.elapsed() <= TTL);
         let id = uuid::Uuid::new_v4().to_string();
         result["planId"] = json!(id);
-        result["effective"] = json!({"before":effective(&before)?,"after":effective(&next)?});
+        result["effective"] =
+            json!({"before":effective(&before,root)?,"after":effective(&next,root)?});
         self.plans.insert(
             id,
             Plan {

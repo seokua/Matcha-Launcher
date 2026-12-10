@@ -368,6 +368,31 @@ pub fn launch_spec(mode: &str, connect: Option<&str>, settings: Option<&Value>) 
     Ok(reply)
 }
 
+pub(super) fn launch_spec_with_render(
+    mode: &str,
+    connect: Option<&str>,
+    settings: Option<&Value>,
+    auto_vulkan: bool,
+) -> Result<Value> {
+    let mut spec = launch_spec(mode, connect, settings)?;
+    let args = spec["launchOptions"]
+        .as_array_mut()
+        .expect("launch arguments");
+    if auto_vulkan
+        && !args.iter().any(|a| {
+            a.as_str()
+                .is_some_and(|a| a.eq_ignore_ascii_case("-vulkan"))
+        })
+    {
+        let at = args
+            .iter()
+            .position(|a| a == "+connect")
+            .unwrap_or(args.len());
+        args.insert(at, json!("-vulkan"));
+    }
+    Ok(spec)
+}
+
 pub fn patch_autoexec(bytes: &[u8], config: &Value) -> Result<Vec<u8>> {
     let enabled = config["enabled"] == true;
     if !enabled
@@ -599,21 +624,35 @@ fn write_when_idle(
 }
 
 pub fn call(command: &str, p: &Value, ctx: &Context) -> Result<Value> {
+    let auto_vulkan = if matches!(command, "game-launch-spec" | "game-settings-preview") {
+        p["gameRoot"]
+            .as_str()
+            .filter(|root| !root.is_empty())
+            .map(|root| crate::render::auto_vulkan(Path::new(root)))
+            .transpose()?
+            .unwrap_or(false)
+    } else {
+        false
+    };
     match command {
         "game-settings-validate" => validate(&p["settings"]),
-        "game-launch-spec" => launch_spec(
+        "game-launch-spec" => launch_spec_with_render(
             p["mode"].as_str().unwrap_or("modded"),
             p["connect"].as_str(),
             p.get("settings"),
+            auto_vulkan,
         ),
         "game-settings-preview" => {
             let mut settings = validate(p.get("settings").unwrap_or(&defaults()))?;
             let mut effective = json!({});
             for mode in MODES {
                 effective[mode] =
-                    launch_spec(mode, None, Some(&settings))?["launchOptions"].clone();
+                    launch_spec_with_render(mode, None, Some(&settings), auto_vulkan)?
+                        ["launchOptions"]
+                        .clone();
             }
             settings["effective"] = effective;
+            settings["autoVulkan"] = json!(auto_vulkan);
             if let Some(root) = p["gameRoot"].as_str().filter(|root| !root.is_empty()) {
                 settings["autoexecPath"] = json!(Path::new(root)
                     .join("left4dead2")

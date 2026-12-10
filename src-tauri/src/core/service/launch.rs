@@ -142,7 +142,7 @@ fn launch(
         .unwrap_or(text(settings, "activeProfileId"));
     let mut spec = s.core.call_native(
         "game-launch-spec",
-        json!({"mode":mode,"connect":connect,"settings":settings["gameSettings"]}),
+        json!({"mode":mode,"connect":connect,"settings":settings["gameSettings"],"gameRoot":root}),
         Value::Null,
         ctx,
     )?;

@@ -332,7 +332,7 @@ export interface NativeLibraryState {
 }
 export interface RenderEntry { route:'default'|'vulkan'; path:string; kind:'dxvk'|'unknown'; version:string|null }
 export interface NativeLibrariesState {
-  packaged: boolean; l4n: NativeLibraryState; dxvk: {id:'dxvk'; name:string; installed:boolean; pending:boolean; version:string|null; entries?: RenderEntry[]};
+  packaged: boolean; l4n: NativeLibraryState; dxvk: {id:'dxvk'; name:string; installed:boolean; pending:boolean; version:string|null; autoVulkan?:boolean; entries?: RenderEntry[]};
 }
 /** 一个 DLL 的加载状态。展示优先用 label。见 docs/platform/NATIVE_LIBRARIES.md */
 export interface DllLoadStatus {

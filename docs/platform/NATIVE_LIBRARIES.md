@@ -8,7 +8,9 @@ L4N 启动偏好保存后，开关状态、本地 DLL 的下次加载数量和�
 
 在「Steam 平台」模式下，加载开关显示关闭并禁用；切回「L4N 平台」后恢复已保存的偏好。「整包入口」开关表示磁盘文件的启用状态，不表示当前模式会加载 L4N。
 
-DXVK 只读检测两个游戏实际使用的文件：根目录 `d3d9.dll`（默认）与 `bin/dxvk_d3d9.dll`（显式 `-vulkan`）。Valve 随游戏放的 `bin/dxvk_d3d9.dll`（版本形如 `native-1.9.1a`）每台都有、只在 `-vulkan` 时生效，界面标成「游戏自带旧版」，`installed` 不把它算进去；主页按本次启动实际走的入口显示，根目录没有 `d3d9.dll` 时写「未启用 · 本次走原生 D3D9」（2026-11-25，玩家反馈 Matcha 说有 DXVK、L4N 崩溃窗口却写 `dxvk: False`）。存在表示磁盘上有这个入口，当前运行情况以游戏日志为准。历史备份不参与检测。Matcha 保留玩家的自定义启动参数，DXVK 由游戏管理。
+DXVK 只读检测两个游戏实际使用的文件：根目录 `d3d9.dll`（默认）与 `bin/dxvk_d3d9.dll`（`-vulkan`）。检测验证 DLL 的 x86 架构和版本标识；历史备份不参与检测。Valve 随游戏提供的旧版（版本形如 `native-1.9.1a`）单独标注，不计为玩家安装，也不自动启用。主页显示本次启动选择的入口，实际运行情况以游戏日志为准。
+
+兼容 [L4D2Fix DXVK + L4N 一键部署包](https://github.com/STC214/L4D2Fix_DXVK_L4N_)：该工具部署根目录 `dxgi.dll`、`dxvk_d3d9.dll` 和 `bin/dxvk_d3d9.dll`，并给 Steam 配置 `-vulkan`。默认入口没有 `d3d9.dll`、`bin/dxvk_d3d9.dll` 是新版 32 位 DXVK 时，Matcha 自动为本次启动添加 `-vulkan`，无需改文件或手动填写。已有默认渲染文件时沿用默认入口；用户显式填写的 `-vulkan` 保留。检测、主页、设置预览、启动确认及连接服务器使用同一规则，不修改 Steam 的启动项或一键部署清单。
 
 需要 Matcha 自己的 DLL 时，在启用 L4N 后选择「部署 Matcha 加载器」：新增 `bin/neko/plugins/MatchaRuntime.dll`，通过 L4N SDK 回调启动 `bin/l4p` 中的运行时和已选模组。两个渲染 DLL 都保持原位。
 
@@ -18,7 +20,7 @@ DXVK 只读检测两个游戏实际使用的文件：根目录 `d3d9.dll`（默�
 - **RagDoll 自制模组**：物资雷达继续使用 Matcha API。游戏里按 **Ctrl + F7 → 物资雷达** 调整，布局与 INI 数据沿用。
 - **L4N**：在「L4N · 特殊整包」启用。Matcha 备份并切换官方 `left4dead2.exe`、`bin/left4neko.dll` 及 Neko 着色器入口；停用时还原这些入口，保留个人设置和素材。进入地图后用 `l4n_menu` 打开 L4N 菜单。
 
-「L4N 平台启动」默认使用 `-steam -novid` 和游戏默认安全模式。需要显式选择游戏的 Vulkan 装载路径时，可在「启动设置 → 自定义启动项」填写 `-vulkan`。Steam 平台使用 `-steam -novid -hide_neko`，保留已选 `-vulkan` 路径，启动前核对 Steam 登记目录和 L4N 入口是否支持跳过。
+「L4N 平台启动」以 `-steam -novid` 为基础，并自动选择上述一键部署的 DXVK 入口。Steam 平台使用 `-steam -novid -hide_neko`，沿用同一渲染选择，启动前核对 Steam 登记目录和 L4N 入口是否支持跳过。自定义 `-vulkan` 可显式选择 Vulkan 入口。
 
 ### 原版 L4N 的加载方式
 

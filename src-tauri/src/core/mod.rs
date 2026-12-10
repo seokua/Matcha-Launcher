@@ -16,6 +16,7 @@ mod mods;
 mod pe;
 mod processes;
 mod profiles;
+mod render;
 mod server_vpk;
 mod servers;
 mod service;

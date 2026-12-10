@@ -1,10 +1,9 @@
-# Matcha 0.1.9
+# Matcha 0.1.10
 
-- 发现页“粘贴链接”读取系统剪贴板并自动解析工坊链接，展开合集和已声明依赖，默认选中可下载文件，跳过已有文件。Part 缺项或关联读取失败时显示提示，支持补充作者说明中的链接。
-- Mod 页支持选中一个或多个 VPK，输入名称后导出完整分发包或服务器精简包；预览原文件名和成品名称，本地 VPK、分类、收藏和方案保持不变。
-- ZIP 直接保存到所选目录，包内只有命名后的 VPK，不生成额外目录或说明文件；同名压缩包自动加编号，原生分卷保持配套。
-- 服务器精简保留地图、导航、脚本和碰撞资源，检查并提示缺失字典；每个 ZIP 不超过 2 GiB，必要时生成多个独立包，需要全部上传。导出任务支持进度、取消、重试和成品定位。
+- 兼容 L4D2Fix DXVK + L4N 一键部署包：默认入口没有 `d3d9.dll`、`bin/dxvk_d3d9.dll` 是新版 32 位 DXVK 时，自动使用 `-vulkan`，无需手动修改文件或填写启动项。
+- 修正已安装新版 DXVK 仍显示“未安装”的问题；运行环境、主页、启动参数预览与实际启动使用同一入口选择规则，连接服务器时也生效。
+- 保留现有默认渲染入口和自定义启动项，游戏自带旧版 DXVK 不自动启用；不改写一键部署文件或 Steam 保存的启动项。
 
-下载 `Matcha_0.1.9_x64-setup.exe`，运行安装程序后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
+运行 `Matcha_0.1.10_x64-setup.exe` 安装后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
 
-[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.9/docs/platform/MATCHA_DESKTOP.md)
+[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.10/docs/platform/MATCHA_DESKTOP.md)

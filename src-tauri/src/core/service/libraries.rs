@@ -540,26 +540,15 @@ impl Libraries {
                     l4n["version"] = state["version"].clone();
                 }
             }
-            let version_pattern =
-                regex::Regex::new(r"(?i)^(?:v|native-)?\d+\.\d+[a-z0-9.+_-]*$").unwrap();
-            for (route, name) in [("default", "d3d9.dll"), ("vulkan", "bin/dxvk_d3d9.dll")] {
-                if let Some(b) = tx::bytes(root, name)? {
-                    let tag = b"DXVK: \0";
-                    let version = b.windows(tag.len()).position(|s| s == tag).and_then(|at| {
-                        let value = String::from_utf8_lossy(
-                            &b[at + tag.len()..b.len().min(at + tag.len() + 80)],
-                        )
-                        .split('\0')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned();
-                        version_pattern.is_match(&value).then_some(value)
-                    });
-                    entries.push(json!({"route":route,"path":name,"kind":if version.is_some(){"dxvk"}else{"unknown"},"version":version}));
-                }
-            }
+            entries = crate::render::entries(root)?;
         }
-        let dxvk = json!({"id":"dxvk","name":"DXVK","readOnly":true,"installed":entries.iter().any(|v|v["kind"]=="dxvk"&&!text(v,"version").starts_with("native-")),"enabled":false,"version":entries.iter().find(|v|v["route"]=="default").map(|v|v["version"].clone()),"entries":entries,"pending":false});
+        let auto_vulkan = crate::render::prefer_vulkan(&entries);
+        let route = if auto_vulkan { "vulkan" } else { "default" };
+        let version = entries
+            .iter()
+            .find(|v| v["route"] == route)
+            .map(|v| v["version"].clone());
+        let dxvk = json!({"id":"dxvk","name":"DXVK","readOnly":true,"installed":entries.iter().any(|v|v["kind"]=="dxvk"&&!text(v,"version").to_ascii_lowercase().starts_with("native-")),"autoVulkan":auto_vulkan,"enabled":false,"version":version,"entries":entries,"pending":false});
         if availability == "missing" {
             l4n["download"] = json!({"version":c["l4n"]["version"],"url":c["l4n"]["downloadUrl"],"sizeBytes":c["l4n"]["sizeBytes"],"sha256":c["l4n"]["sha256"],"source":c["l4n"]["source"]});
         }

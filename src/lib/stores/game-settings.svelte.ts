@@ -9,6 +9,7 @@ export interface GameSettings extends LaunchPreferences {
   autoexec: { enabled: boolean; values: Record<string, string>; extra: string };
 }
 export interface GameSettingsReply extends GameSettings {
+  autoVulkan?: boolean;
   /** 后端合并后的最终启动参数，每种启动方式各一份 */
   effective?: Record<LaunchMode, string[]>;
   autoexecPath?: string;
@@ -26,6 +27,7 @@ const readLocal = (): GameSettings => { try { const v = JSON.parse(localStorage.
 class GameSettingsStore {
   value = $state<GameSettings>(defaults());
   effective = $state<Record<LaunchMode, string[]> | null>(null);
+  autoVulkan = $state(false);
   autoexecPath = $state('');
   status = $state<'idle' | 'loading' | 'ready' | 'preview' | 'error'>('idle');
   error = $state('');
@@ -110,7 +112,8 @@ class GameSettingsStore {
     finally { if (this.pending === run) { this.pending = null; this.saving = false; } }
   }
   private apply(r: GameSettingsReply, replace = true) {
-    const { effective, autoexecPath, ...rest } = r;
+    const { effective, autoexecPath, autoVulkan, ...rest } = r;
+    this.autoVulkan = autoVulkan ?? false;
     if (replace) this.value = { ...defaults(), ...rest, display: { ...defaults().display, ...rest.display }, autoexec: { ...defaults().autoexec, ...rest.autoexec } };
     this.effective = effective ?? null;
     this.autoexecPath = autoexecPath ?? '';
@@ -120,8 +123,8 @@ class GameSettingsStore {
   args(mode: LaunchMode): string[] {
     if (this.effective?.[mode]) return this.effective[mode];
     const base = baseLaunchArgv(mode, this.value.extraArgs);
-    if (mode === 'clean') return base;
-    return buildLaunchArgv(base, this.value, this.value.extraArgs.trim().split(/\s+/).filter(Boolean));
+    const args = mode === 'clean' ? base : buildLaunchArgv(base, this.value, this.value.extraArgs.trim().split(/\s+/).filter(Boolean));
+    return this.autoVulkan && !args.some(a => a.toLowerCase() === '-vulkan') ? [...args, '-vulkan'] : args;
   }
   flagOn(key: LaunchFlag) {
     return !!this.value[key] || this.value.extraArgs.toLowerCase().split(/\s+/).includes(launchFlags[key]);

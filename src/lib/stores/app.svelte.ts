@@ -142,6 +142,11 @@ class AppState {
     });
   }
   private accept(s: Snapshot) {
+    const autoVulkan = s.nativeLibraries?.dxvk.autoVulkan ?? false;
+    if (gameSettings.autoVulkan !== autoVulkan) {
+      gameSettings.autoVulkan = autoVulkan;
+      gameSettings.effective = null;
+    }
     Object.assign(this, {
       mods: s.mods, modState: s.modState ?? { writable: false, addonListPath: '' }, categories: s.categories,
       launchConfig: s.launch ?? this.launchConfig,

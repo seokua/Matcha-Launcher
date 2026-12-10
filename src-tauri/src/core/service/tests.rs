@@ -66,6 +66,133 @@ fn fixture() -> (tempfile::TempDir, Arc<Service>, PathBuf) {
     }));
     (dir, service, game)
 }
+
+#[test]
+fn one_click_dxvk_uses_the_same_render_route_in_preview_and_launch() {
+    let (_dir, s, root) = fixture();
+    let mut exe = pe(&[], false);
+    exe.extend_from_slice(b"left4neko.dll\0-hide_neko\0");
+    let mut dxvk = pe(&[], true);
+    dxvk.extend_from_slice(b"DXVK: \0v2.7.1\0");
+    let files = [
+        ("left4dead2.exe", exe),
+        ("bin/left4neko.dll", pe(&[], true)),
+        ("dxgi.dll", pe(&[], true)),
+        ("dxvk_d3d9.dll", dxvk.clone()),
+        ("bin/dxvk_d3d9.dll", dxvk),
+    ];
+    for (name, bytes) in &files {
+        fs::write(root.join(name), bytes).unwrap();
+    }
+    let settings = s.settings().unwrap();
+    let ctx = Context::default();
+    let preview = s.game_settings_reply(&settings, &ctx).unwrap();
+    assert_eq!(preview["autoVulkan"], true);
+    let libraries = libraries::Libraries::snapshot(&s, root.to_str().unwrap(), &settings).unwrap();
+    assert_eq!(libraries["l4n"]["enabled"], true);
+    assert_eq!(libraries["dxvk"]["installed"], true);
+    assert_eq!(libraries["dxvk"]["autoVulkan"], true);
+    assert_eq!(libraries["dxvk"]["version"], "v2.7.1");
+    for mode in ["modded", "clean"] {
+        let spec = s
+            .core
+            .call_native(
+                "game-launch-spec",
+                json!({"mode":mode,"gameRoot":root,"settings":settings["gameSettings"]}),
+                Value::Null,
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(spec["launchOptions"], preview["effective"][mode]);
+        assert!(array(&spec["launchOptions"]).contains(&json!("-vulkan")));
+        assert_eq!(
+            array(&spec["launchOptions"]).contains(&json!("-hide_neko")),
+            mode == "clean"
+        );
+        let selected = call(&s, "set-launch-mode", json!({"mode":mode})).unwrap();
+        assert_eq!(selected["launchOptions"], spec["launchOptions"]);
+    }
+    let mut custom = settings["gameSettings"].clone();
+    custom["extraArgs"] = json!("-VULKAN -console");
+    let spec = s
+        .core
+        .call_native(
+            "game-launch-spec",
+            json!({"mode":"modded","gameRoot":root,"settings":custom,"connect":"localhost:27015"}),
+            Value::Null,
+            &ctx,
+        )
+        .unwrap();
+    let args = array(&spec["launchOptions"]);
+    assert_eq!(
+        args.iter()
+            .filter(|arg| arg
+                .as_str()
+                .is_some_and(|a| a.eq_ignore_ascii_case("-vulkan")))
+            .count(),
+        1
+    );
+    assert_eq!(
+        &args[args.len() - 2..],
+        &[json!("+connect"), json!("localhost:27015")]
+    );
+    let automatic = s.core.call_native("game-launch-spec", json!({"mode":"modded","gameRoot":root,"settings":settings["gameSettings"],"connect":"localhost:27015"}), Value::Null, &ctx).unwrap();
+    let args = array(&automatic["launchOptions"]);
+    assert_eq!(
+        &args[args.len() - 3..],
+        &[
+            json!("-vulkan"),
+            json!("+connect"),
+            json!("localhost:27015")
+        ]
+    );
+    for (name, bytes) in &files {
+        assert_eq!(fs::read(root.join(name)).unwrap(), *bytes);
+    }
+    assert!(!root.join("d3d9.dll").exists());
+    assert_eq!(
+        s.settings().unwrap()["gameSettings"],
+        settings["gameSettings"]
+    );
+    s.close();
+}
+
+#[test]
+fn automatic_dxvk_preserves_default_renderers_and_excludes_stock_or_invalid_dlls() {
+    for (version, machine, default, expected) in [
+        ("v2.7.1", 0x14cu16, false, true),
+        ("native-1.9.1a", 0x14c, false, false),
+        ("NATIVE-1.9.1a", 0x14c, false, false),
+        ("v2.7.1", 0x8664, false, false),
+        ("invalid", 0x14c, false, false),
+        ("v2.7.1", 0x14c, true, false),
+    ] {
+        let (_dir, s, root) = fixture();
+        let mut dll = pe(&[], true);
+        dll[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        dll.extend_from_slice(format!("DXVK: \0{version}\0").as_bytes());
+        fs::write(root.join("bin/dxvk_d3d9.dll"), &dll).unwrap();
+        if default {
+            fs::write(root.join("d3d9.dll"), pe(&[], true)).unwrap();
+        }
+        let settings = s.settings().unwrap();
+        let reply = s
+            .game_settings_reply(&settings, &Context::default())
+            .unwrap();
+        assert_eq!(
+            reply["autoVulkan"], expected,
+            "{version}, {machine:x}, {default}"
+        );
+        for mode in ["modded", "clean"] {
+            assert_eq!(
+                array(&reply["effective"][mode]).contains(&json!("-vulkan")),
+                expected
+            );
+        }
+        assert_eq!(fs::read(root.join("bin/dxvk_d3d9.dll")).unwrap(), dll);
+        s.close();
+    }
+}
 fn call(service: &Arc<Service>, command: &str, p: Value) -> Result<Value> {
     service.dispatch(
         command,
