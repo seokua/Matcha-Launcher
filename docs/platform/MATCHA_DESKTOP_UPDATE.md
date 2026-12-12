@@ -1,9 +1,9 @@
-# Matcha 0.1.10
+# Matcha 0.1.11
 
-- 兼容 L4D2Fix DXVK + L4N 一键部署包：默认入口没有 `d3d9.dll`、`bin/dxvk_d3d9.dll` 是新版 32 位 DXVK 时，自动使用 `-vulkan`，无需手动修改文件或填写启动项。
-- 修正已安装新版 DXVK 仍显示“未安装”的问题；运行环境、主页、启动参数预览与实际启动使用同一入口选择规则，连接服务器时也生效。
-- 保留现有默认渲染入口和自定义启动项，游戏自带旧版 DXVK 不自动启用；不改写一键部署文件或 Steam 保存的启动项。
+- 修复启用“启动游戏后最小化”时，游戏退出后启动器可能卡住、无法操作的问题。
+- 游戏退出后恢复最小化的窗口，不主动抢占焦点；手动收起到托盘的窗口保持收起。
+- 修复恢复窗口后右上角 × 无法收起的问题，支持从托盘重新打开后重复收起。
 
-运行 `Matcha_0.1.10_x64-setup.exe` 安装后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
+运行 `Matcha_0.1.11_x64-setup.exe` 安装后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
 
-[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.10/docs/platform/MATCHA_DESKTOP.md)
+[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.11/docs/platform/MATCHA_DESKTOP.md)

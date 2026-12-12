@@ -7,7 +7,7 @@ export interface Prefs {
   likePrompt: boolean;
   /** 窗口在后台时，下载完成 / 失败发 Windows 系统通知 */
   systemNotify: boolean;
-  /** 从 Matcha 启动游戏、检测到游戏进程后：保持窗口 / 最小化（游戏退出时回到前台） */
+  /** 从 Matcha 启动游戏、检测到游戏进程后：保持窗口 / 最小化（游戏退出时恢复窗口） */
   afterLaunch: 'keep' | 'minimize';
   /** 界面缩放（桌面版 WebView 缩放） */
   zoom: number;

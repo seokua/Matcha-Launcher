@@ -85,6 +85,31 @@ pub fn show(app: &tauri::AppHandle) {
         let _ = main.set_focus();
     }
 }
+
+/// 异步还原游戏启动时最小化的窗口，避免主动获取焦点。
+#[tauri::command]
+pub async fn restore_after_game(webview: tauri::Webview) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{ShowWindowAsync, SW_SHOWNOACTIVATE},
+    };
+
+    crate::browser::require_shell(&webview)?;
+    let window = webview.window();
+    // 隐藏窗口可能已被收起到托盘；直接显示会绕过 Tauri 的可见状态，使后续 hide() 失效。
+    if !window.is_visible().map_err(|e| e.to_string())?
+        || !window.is_minimized().map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    if unsafe { ShowWindowAsync(HWND(hwnd.0), SW_SHOWNOACTIVATE) }.as_bool() {
+        Ok(())
+    } else {
+        Err("恢复启动器窗口失败，请点击托盘图标重新打开。".into())
+    }
+}
+
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "show", "显示 Matcha", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;

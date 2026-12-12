@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.10**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.11**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
 ## 使用
 
@@ -58,6 +58,8 @@ Rust 检查包含格式、全目标 Clippy 和测试。桌面冒烟测试使用�
 资源管理器定位验证使用 `bun run desktop:smoke -- --reveal`，打开临时目录并检查选中文件，结束后关闭测试窗口。
 
 运行中服务器连接验证使用 `bun run desktop:smoke -- --server-connect`，记录三个入口的连接请求和复制备用，检查游戏状态保持；使用测试接口，实际游戏连接由用户实测。
+
+窗口恢复验证使用 `bun run desktop:smoke -- --game-window`，检查游戏退出后的恢复、焦点与最大化状态，以及收起到托盘和重复关闭；使用模拟游戏状态，不启动真实游戏。
 
 `bun run desktop:smoke -- --workshop-download` 验证真实 Steam 好友读取、粘贴链接及取消和重试响应。使用隔离目录和每秒 1 MiB 限速，每轮接收约 1 MiB 后取消。
 

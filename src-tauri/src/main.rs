@@ -460,6 +460,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            launcher::restore_after_game,
             mod_clipboard_read,
             clipboard_text_read,
             mod_clipboard_write,

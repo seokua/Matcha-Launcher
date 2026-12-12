@@ -102,8 +102,8 @@ class AppState {
 
   launchState = $state<LaunchState>('idle');
   stoppingGame = $state(false);
-  /** 这次启动后按设置把窗口最小化了；游戏退出时据此叫回前台 */
-  private minimizedForGame = false;
+  /** 本次启动的最小化请求；游戏退出时等它完成再恢复窗口。 */
+  private gameMinimization: Promise<void> | null = null;
   launchConfig = $state<LaunchConfiguration>({ mode: 'modded', label: 'L4N 平台启动', route: 'game-exe', vacMode: 'game-default', launchOptions: gameSettings.args('modded') });
   requestedMode: LaunchMode = 'development';
   launchedAt = $state<number | null>(null);
@@ -169,13 +169,22 @@ class AppState {
     if (game.running) {
       // 从 Matcha 发起的启动，检测到游戏进程：按设置把启动器收起来
       if ((this.launchState === 'requested' || this.launchState === 'launching') && desktop && prefs.afterLaunch === 'minimize') {
-        this.minimizedForGame = true;
-        void windowAction('minimize').catch(() => { this.minimizedForGame = false; });
+        const minimizing = windowAction('minimize');
+        this.gameMinimization = minimizing;
+        void minimizing.catch(() => {
+          if (this.gameMinimization === minimizing) this.gameMinimization = null;
+        });
       }
       this.launchState = 'running';
       this.launchedAt ??= Date.now();
     } else if (this.launchState !== 'launching') {
-      if (this.launchState === 'running' && this.minimizedForGame) { this.minimizedForGame = false; void restoreWindow(); }
+      if (this.launchState === 'running' && this.gameMinimization) {
+        const minimizing = this.gameMinimization;
+        this.gameMinimization = null;
+        void minimizing.then(() => {
+          if (!this.game.running && this.launchState === 'idle') return restoreWindow();
+        }).catch(e => this.toast(errorText(e)));
+      }
       if (this.launchState !== 'requested' || Date.now() - this.requestedAt > 45000) {
         if (this.launchState === 'requested') this.toast(this.requestedMode === 'direct' ? '游戏尚未保持运行，请检查游戏弹窗、Steam 登录状态与日志。' : '尚未检测到游戏进程，请检查 Steam 的启动提示。');
         this.launchState = 'idle'; this.launchedAt = null;
