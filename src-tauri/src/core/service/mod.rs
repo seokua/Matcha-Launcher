@@ -3,6 +3,7 @@ mod friends;
 mod gamemaps;
 mod launch;
 mod libraries;
+mod mod_collections;
 mod mod_rename;
 mod mods;
 mod network;
@@ -671,6 +672,10 @@ impl Service {
             "conflicts":inventory["conflicts"],"servers":servers["servers"],"serverLayout":servers["serverLayout"],"conflictReviews":{},"modState":{"writable":inventory["writable"],"addonListPath":inventory["addonListPath"]},"tasks":self.tasks.list()?,"capabilities":{"plugins":false,"mods":true,"servers":true,"config":true},"issues":issues,"checkedAt":now()}),
         );
         let mut result: Value = result?;
+        let mut grouped = settings.clone();
+        mod_collections::auto_group(&mut grouped, &root, &mods);
+        result["modCollections"] = grouped["modCollections"][mod_rename::root_key(&root)].clone();
+
         result["conflictReviews"] =
             conflicts::summaries(settings, &root, &mods, &profiles, &shared)?;
         if array(&inventory["issues"]).is_empty() {

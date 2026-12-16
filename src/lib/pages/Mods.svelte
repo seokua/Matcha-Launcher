@@ -50,6 +50,8 @@
   import TrashView from '../components/TrashView.svelte';
   import WorkshopDialog from '../components/WorkshopDialog.svelte';
   import ModRenameDialog from '../components/ModRenameDialog.svelte';
+  import ModCollectionCard from '../components/ModCollectionCard.svelte';
+  import ModCollectionDialog from '../components/ModCollectionDialog.svelte';
   import FavoriteLibrary from '../components/FavoriteLibrary.svelte';
   import { favoriteMenu, setFavoriteMembers } from '../components/favorite-menus';
   import FavoriteCollectionDialog from '../components/FavoriteCollectionDialog.svelte';
@@ -64,7 +66,7 @@
   import { looksLikeWorkshop } from '../workshop';
   import { browser } from '../browser/browser.svelte';
   import { CREATOR_LABEL } from '../browser/trail';
-  import type { FavoriteCollection, Mod, Profile } from '../types';
+  import type { FavoriteCollection, Mod, ModCollection, Profile } from '../types';
   import { desktop, pickVpk, pickDirectory, errorText, onFileDrop, dragFilesOut } from '../api/bridge';
   import { api } from '../api';
 
@@ -75,6 +77,7 @@
   function startEdit(next: NonNullable<Edit>, value: string) { edit = next; editValue = value; }
   let selected = $state<string[]>([]);
   let renameIds = $state<string[] | null>(null);
+  let mapDialog = $state<{ collection?: ModCollection; ids?: string[]; edit?: boolean } | null>(null);
   let anchor: string | null = null;
   let detailId = $state<string | null>(null);
   let nameEditor = $state.raw<{ mod: Mod; gameRoot: string; trigger: HTMLElement } | null>(null);
@@ -173,17 +176,18 @@
   const trashSize = $derived(app.trash.reduce((n, t) => n + t.sizeBytes, 0));
   /** 某个 Mod 在哪些方案里；库视图用 */
   const profilesOf = (id: string) => app.profiles.filter((p) => p.modIds.includes(id));
+  const cardCount = (mods: Mod[]) => mods.filter(m => !app.modCollections.some(group => group.modIds.includes(m.id))).length + app.modCollections.filter(group => group.modIds.some(id => mods.some(m => m.id === id))).length;
   const counts = $derived({
-    all: scopeMods.length,
-    on: scopeMods.filter((m) => prof.modIds.includes(m.id)).length,
-    off: scopeMods.filter((m) => !prof.modIds.includes(m.id) && !isPkg(m)).length,
-    conflict: scopeMods.filter((m) => hasConflict(m.id)).length,
+    all: cardCount(scopeMods),
+    on: cardCount(scopeMods.filter((m) => prof.modIds.includes(m.id))),
+    off: cardCount(scopeMods.filter((m) => !prof.modIds.includes(m.id) && !isPkg(m))),
+    conflict: cardCount(scopeMods.filter((m) => hasConflict(m.id))),
   });
   // 「冲突」= 本方案里有同路径不同内容、还没确认共存的文件；内容相同的「重叠」不算。
   const filters = [['all', '全部'], ['on', '启用'], ['off', '停用'], ['conflict', '冲突']] as const;
 
   const folders = $derived(flat ? [] : app.childCategories(cur));
-  const rows = $derived.by(() => {
+  const rawRows = $derived.by(() => {
     const q = f.q.trim().toLowerCase();
     const base = flat ? scopeMods : app.mods.filter((m) => app.folderOf(m) === cur);
     const list = base.filter((m) => {
@@ -192,7 +196,7 @@
       if (fstatus === 'on' && !on) return false;
       if (fstatus === 'off' && on) return false;
       if (fstatus === 'conflict' && !hasConflict(m.id)) return false;
-      return !q || m.title.toLowerCase().includes(q) || m.sourceTitle?.toLowerCase().includes(q) || m.file.toLowerCase().includes(q) || m.author.toLowerCase().includes(q);
+      return !q || app.modCollections.some(group => group.modIds.includes(m.id) && group.name.toLowerCase().includes(q)) || m.title.toLowerCase().includes(q) || m.sourceTitle?.toLowerCase().includes(q) || m.file.toLowerCase().includes(q) || m.author.toLowerCase().includes(q);
     });
     const by: Record<typeof sort, (a: Mod, b: Mod) => number> = {
       name: (a, b) => a.title.localeCompare(b.title, 'zh'),
@@ -201,6 +205,26 @@
     };
     return list.sort(by[sort]);
   });
+
+  const mapRows = $derived(app.modCollections.filter(group => group.modIds.some(id => rawRows.some(m => m.id === id))).sort((a,b) => a.name.localeCompare(b.name,'zh')));
+  const groupedIds = $derived(new Set(app.modCollections.flatMap(group => group.modIds)));
+  const rows = $derived(rawRows.filter(m => !groupedIds.has(m.id)));
+  const visibleIds = $derived([...new Set([...rows.map(m => m.id),...mapRows.flatMap(group => group.modIds.filter(id => !!app.mod(id)))])]);
+  const visibleCount = $derived(rows.length + mapRows.length);
+  function mapMembers(group: ModCollection) { return group.modIds.map(id => app.mod(id)).filter((m): m is Mod => !!m); }
+  function selectMap(group: ModCollection) {
+    const ids = mapMembers(group).map(m => m.id);
+    const all = ids.every(id => selected.includes(id));
+    selected = all ? selected.filter(id => !ids.includes(id)) : [...new Set([...selected,...ids])];
+  }
+  function toggleMap(group: ModCollection, enabled: boolean) {
+    setInProfile(mapMembers(group).map(m => m.id),prof.id,enabled);
+  }
+  function mapItems(group: ModCollection, trigger: HTMLElement): MenuItem[] {
+    return [{ label: '查看地图合集', icon: Layers, run: () => mapDialog = { collection: group } },
+      { label: '调整合集成员…', icon: Pencil, run: () => mapDialog = { collection: group, edit: true } },
+      { kind: 'sep' },...modItems(mapMembers(group).map(m => m.id),trigger)];
+  }
 
   /** 每个分类（含子分类）里的 Mod 数，给侧栏用 */
   const deep = $derived.by(() => {
@@ -233,7 +257,7 @@
     setInProfile(st.mods.map((m) => m.id), prof.id, !all);
   }
 
-  const allChecked = $derived(rows.length > 0 && rows.every((r) => selected.includes(r.id)));
+  const allChecked = $derived(visibleIds.length > 0 && visibleIds.every(id => selected.includes(id)));
   const selAllFav = $derived(selected.length > 0 && selected.every((id) => app.isFavorite(id)));
   const detail = $derived(detailId ? app.mod(detailId) : undefined);
   const catName = (id: string) => (id === ROOT ? '最外层' : app.categories.find((c) => c.id === id)?.name ?? '最外层');
@@ -263,7 +287,7 @@
   ]);
   /** 库视图的标题副行 */
   const libSub = $derived(
-    inInbox ? `${f.q.trim() ? `搜索结果 ${rows.length} 项 · ` : ''}${inboxCount} 个待整理${downloading ? ` · ${downloading} 个正在下载` : ''} · 归类或标记已整理后离开这里`
+    inInbox ? `${f.q.trim() ? `搜索结果 ${visibleCount} 项 · ` : ''}${inboxCount} 个待整理${downloading ? ` · ${downloading} 个正在下载` : ''} · 归类或标记已整理后离开这里`
     : `${app.trash.length} 项${app.trash.length ? ` · ${mib(trashSize)}` : ''}`,
   );
 
@@ -297,12 +321,14 @@
     go(app.isInbox(modId) ? INBOX : mod ? app.folderOf(mod) : ROOT);
     f.q = ''; f.status = 'all';
     if (!app.mod(modId)) return;
-    if (detail) detailId = modId;
+    const collection = app.modCollections.find(group => group.modIds.includes(modId));
+    if (collection) { mapDialog = { collection }; detailId = null; }
+    else if (detail) detailId = modId;
     else { detailId = null; selected = [modId]; anchor = modId; }
     clearTimeout(flashTimer);
     flashId = null;
     await tick();
-    const card = document.querySelector<HTMLElement>(`.mods .content [data-mod="${CSS.escape(modId)}"]`);
+    const card = document.querySelector<HTMLElement>(collection ? `.mods .content [data-mod-collection="${CSS.escape(collection.id)}"]` : `.mods .content [data-mod="${CSS.escape(modId)}"]`);
     // 直接跳到位（平滑滚动在窗口不绘制时会停在原地），靠高亮把视线引过去
     card?.scrollIntoView({ block: 'center' });
     flashId = modId;
@@ -343,7 +369,7 @@
     ];
   }
   function shortcutsBlocked(e: Event) {
-    return e.defaultPrevented || welcome.open || quickTest || conflictFilesOpen || menu || workshop || collectionDialog || nameEditor || renameIds || app.confirmation || edit ||
+    return e.defaultPrevented || welcome.open || quickTest || conflictFilesOpen || menu || workshop || collectionDialog || nameEditor || renameIds || mapDialog || app.confirmation || edit ||
       (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], dialog, [role="dialog"]'));
   }
   /** 在 Mod 页按 Ctrl+V：剪贴板里是工坊链接就直接打开下载对话框 */
@@ -366,7 +392,7 @@
     selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
     anchor = id;
   }
-  function toggleAll() { selected = allChecked ? [] : rows.map((r) => r.id); }
+  function toggleAll() { selected = allChecked ? [] : [...visibleIds]; }
   function rangeTo(id: string) {
     const ids = rows.map((r) => r.id);
     const a = anchor ? ids.indexOf(anchor) : -1;
@@ -426,7 +452,14 @@
   function setInProfile(ids: string[], profileId: string, on: boolean) {
     const p = app.profile(profileId);
     if (!p) return;
-    const list = on ? ids.filter((id) => !p.modIds.includes(id) && !app.mod(id)?.error && !isPkg(app.mod(id))) : ids.filter((id) => p.modIds.includes(id));
+    const targetMaps = app.modCollections.filter(group => {
+      const members = mapMembers(group);
+      return members.length > 0 && members.every(m => ids.includes(m.id));
+    });
+    if (on && targetMaps.some(group => group.modIds.some(id => !app.mod(id)))) { app.toast('地图文件不完整，请先补齐文件'); return; }
+    if (on && targetMaps.some(group => mapMembers(group).some(m => m.error))) { app.toast('地图合集有文件无法解析，请先处理后再启用'); return; }
+    const required = new Set(!on ? app.modCollections.filter(other => !targetMaps.some(group => group.id === other.id) && other.modIds.some(id => !ids.includes(id) && p.modIds.includes(id))).flatMap(other => other.modIds) : []);
+    const list = on ? ids.filter((id) => !p.modIds.includes(id) && !app.mod(id)?.error && !isPkg(app.mod(id))) : ids.filter((id) => p.modIds.includes(id) && !required.has(id));
     if (!list.length) return app.toast(on ? `都已在「${p.name}」里，或无法启用` : `都不在「${p.name}」里`);
     const msg = p.id === prof.id ? undefined : `${list.length} 个 Mod ${on ? '加入' : '移出'}「${p.name}」`;
     void app.setModsEnabled(list, on, p, msg);
@@ -526,6 +559,7 @@
       const playing = player.modId === one.id;
       items.push({ label: playing ? '停止试听' : hasGunSounds(one) ? '试听枪声' : '试听声音', icon: playing ? Square : Volume2, run: () => void player.preview(one) });
     }
+    if (mods.length > 1 && !mods.some(isPkg)) items.push({ label: '创建地图合集…', icon: Layers, run: () => mapDialog = { ids: [...ids] } });
     const readable = mods.filter((m) => !m.error);
     items.push({ label: one ? '重命名文件…' : '一键命名…', icon: Pencil, disabled: mods.some(isPkg) ? '请选择普通 VPK' : busyReason || false, run: () => renameIds = [...ids] });
     items.push({
@@ -581,7 +615,7 @@
     items.push(
       ...addItems(),
       { kind: 'sep' },
-      { label: '全选', hint: 'Ctrl+A', disabled: rows.length ? false : '没有可选的 Mod', run: () => (selected = rows.map((r) => r.id)) },
+      { label: '全选', hint: 'Ctrl+A', disabled: visibleIds.length ? false : '没有可选的 Mod', run: () => (selected = [...visibleIds]) },
       { label: view === 'grid' ? '切换到列表' : '切换到图标', icon: view === 'grid' ? List : LayoutGrid, run: () => (view = view === 'grid' ? 'list' : 'grid') },
     );
     return items;
@@ -791,16 +825,16 @@
       else if (detailId) detailId = null;
     }
     // 空格停播；聚焦在卡片上时由卡片自己处理
-    if (e.key === ' ' && player.key && !(e.target as Element).closest?.('.tile, .row, button')) { e.preventDefault(); player.stop(); }
+    if (e.key === ' ' && player.key && !(e.target as Element).closest?.('.tile, .row, [data-mod-collection], button')) { e.preventDefault(); player.stop(); }
     if (e.key === 'Backspace' && (lib || cur !== ROOT)) { e.preventDefault(); if (lib) go(lastPlace); else up(); }
     if (inTrash) return;
     if (e.key === 'Delete') {
       const ids = selected.length ? selected : detailId ? [detailId] : [];
       if (ids.length) { e.preventDefault(); if (deleteBlock) app.toast(deleteBlock); else void removeMods([...ids]); }
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && rows.length) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && visibleIds.length) {
       e.preventDefault();
-      selected = rows.map((r) => r.id);
+      selected = [...visibleIds];
     }
     if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const ids = selected.length ? selected : detailId ? [detailId] : [];
@@ -987,6 +1021,7 @@
     {#if selected.length}
       <div class="toolbar bulk">
         <span class="picked">已选 <b class="mono">{selected.length}</b> 项</span>
+        <button class="btn" disabled={selected.length < 2 || selected.some(id => isPkg(app.mod(id)))} onclick={() => mapDialog = { ids: [...selected] }}><Layers size={14}/>创建地图合集…</button>
         <button class="btn" disabled={selected.some(id => isPkg(app.mod(id)))} onclick={() => renameIds = [...selected]}><Pencil size={14}/>一键命名…</button>
         {#if !lib}
           <button class="btn" disabled={!!app.busy} onclick={() => setInProfile(selected, prof.id, true)}>启用</button>
@@ -997,7 +1032,7 @@
         <button class="btn" onclick={(e) => menuBelow(e.currentTarget, profileItems(selected))}><ListChecks size={14} />加入方案<ChevronDown size={13} /></button>
         <button class="btn" onclick={(e) => menuBelow(e.currentTarget, categoryItems(selected))}><FolderInput size={14} />移到分类<ChevronDown size={13} /></button>        <button class="icon-btn del" title={deleteBlock || '删除（移到回收站）'} aria-label="删除" disabled={!!deleteBlock} onclick={() => void removeMods([...selected])}><Trash size={15} /></button>
         <span class="grow"></span>
-        {#if !allChecked}<button class="btn ghost" onclick={() => (selected = rows.map((r) => r.id))}>全选 {rows.length}</button>{/if}
+        {#if !allChecked}<button class="btn ghost" onclick={() => (selected = [...visibleIds])}>全选 {visibleCount}</button>{/if}
         <button class="btn ghost" onclick={() => (selected = [])}><X size={14} />取消选择</button>
       </div>
     {:else}
@@ -1054,19 +1089,19 @@
         <span class="sep"><ChevronRight size={13} /></span>
         <button class="crumb" class:cur={c.id === cur} class:target={!!drag && canDrop(kCat(c.id))} class:drop={drag?.over === kCat(c.id)} data-drop={kCat(c.id)} onclick={() => go(c.id)}>{c.name}</button>
       {/each}
-      {#if flat}<span class="scope">· {f.q.trim() ? '搜索' : '筛选'}结果 {rows.length} 项，含子分类</span>{/if}
+      {#if flat}<span class="scope">· {f.q.trim() ? '搜索' : '筛选'}结果 {visibleCount} 项，含子分类</span>{/if}
       <span class="grow"></span>
       {#if !flat}<button class="btn ghost" title={`在「${catName(cur)}」里新建子分类`} onclick={() => newFolder(cur, 'main')}><FolderPlus size={14} />新建子分类</button>{/if}
     </nav>
     {/if}
 
-    <div class="content" class:lib role="presentation" oncontextmenu={(e) => { if (!(e.target as Element).closest('.tile, .row')) menuAt(e, areaItems()); }}>
-      {#if !rows.length && !folders.length}
+    <div class="content" class:lib role="presentation" oncontextmenu={(e) => { if (!(e.target as Element).closest('.tile, .row, [data-mod-collection]')) menuAt(e, areaItems()); }}>
+      {#if !rows.length && !mapRows.length && !folders.length}
         <div class="empty">
           {#if inInbox && !f.q.trim()}
             <Download size={28} strokeWidth={1.25} />
             <p>没有待整理的新下载</p>
-            <span>从创意工坊链接下载的 Mod 会先放在这里，不加入任何方案。在 Mod 页按 Ctrl+V 也能粘贴链接</span>
+            <span>从创意工坊链接下载的 Mod 会先放在这里，并加入当前方案。在 Mod 页按 Ctrl+V 也能粘贴链接</span>
             <button class="btn" disabled={!!workshopBlock} onclick={() => openWorkshop()}><Link size={14} />添加工坊链接</button>
           {:else if flat && fstatus === 'conflict' && !f.q.trim()}
             <CheckCheck size={28} strokeWidth={1.25} />
@@ -1089,6 +1124,9 @@
         </div>
       {:else if view === 'grid'}
         <div class="tiles">
+          {#each mapRows as collection (collection.id)}
+            <ModCollectionCard {collection} members={mapMembers(collection)} profile={prof} {selected} {view} {lib} onopen={() => mapDialog = { collection }} onselect={() => selectMap(collection)} ontoggle={(enabled) => toggleMap(collection,enabled)} onmenu={(e) => menuAt(e,mapItems(collection,e.currentTarget as HTMLElement))}/>
+          {/each}
           {#each folders as c (c.id)}
             {@const st = stats.get(c.id)!}
             <div class="tile folder" animate:flip={reorder} class:drop={drag?.over === kCat(c.id)} class:moving={drag?.folder === c.id} class:sort-before={drag?.over === "<:" + c.id} class:sort-after={drag?.over === ">:" + c.id} data-drop={kCat(c.id)}
@@ -1168,7 +1206,7 @@
       {:else}
         <div class="list" class:flat>
           <div class="row head">
-            <input type="checkbox" checked={allChecked} disabled={!rows.length} onchange={toggleAll} aria-label="全选" />
+            <input type="checkbox" checked={allChecked} disabled={!visibleIds.length} onchange={toggleAll} aria-label="全选" />
             <span></span><span>名称</span>{#if flat}<span class="cat">分类</span>{/if}<span>{lib ? '所在方案' : '状态'}</span><span class="r">大小</span><span></span><span class="r">{lib ? '' : '启用'}</span>
           </div>
           {#each folders as c (c.id)}
@@ -1198,6 +1236,9 @@
               <span></span>
               <span class="r">{@render folderToggle(st, c.name)}</span>
             </div>
+          {/each}
+          {#each mapRows as collection (collection.id)}
+            <ModCollectionCard {collection} members={mapMembers(collection)} profile={prof} {selected} {view} {lib} onopen={() => mapDialog = { collection }} onselect={() => selectMap(collection)} ontoggle={(enabled) => toggleMap(collection,enabled)} onmenu={(e) => menuAt(e,mapItems(collection,e.currentTarget as HTMLElement))}/>
           {/each}
           {#each rows as m (m.id)}
             {@const on = prof.modIds.includes(m.id)}
@@ -1239,7 +1280,7 @@
     {/if}
 
     {#if dropping !== null}
-      {#if fileOver === FAV}<FileDropCue favorite title={desktop ? '松开以收藏' : '松开后粘贴本机路径'} detail="保存独立副本"/>
+      {#if fileOver === FAV}<FileDropCue favorite title={desktop ? '松开以收藏' : '松开后粘贴本机路径'} detail="只记录原文件位置"/>
       {:else}<FileDropCue blocked={!!importBlock}
         title={importBlock || (desktop ? `松开导入${dropping > 1 ? ' ' + dropping + ' 项' : ''}${cur !== ROOT ? '到「' + catName(cur) + '」' : '到 Mod 库'}` : '松开后粘贴本机路径')}
         detail={importBlock ? undefined : 'VPK 直接导入，素材文件夹自动打包'}/>{/if}
@@ -1426,6 +1467,7 @@
 {#if renameIds}<ModRenameDialog ids={renameIds} gameRoot={app.game.root} onclose={() => renameIds = null} onrenamed={(changes) => { selected = changes.map(c => c.newId); if (detailId) detailId = changes.find(c => c.id === detailId)?.newId ?? detailId; }}/>{/if}
 {#if nameEditor}<ModNameDialog mod={nameEditor.mod} gameRoot={nameEditor.gameRoot} onclose={closeNameEditor} />{/if}
 {#if collectionDialog}<FavoriteCollectionDialog fromLibrary {...collectionDialog} onclose={() => collectionDialog = null} onsaved={id => { collectionDialog = null; openCollection(id); }} />{/if}
+{#if mapDialog}<ModCollectionDialog {...mapDialog} gameRoot={app.game.root} onclose={() => mapDialog = null} onfile={(id) => detailId = id}/>{/if}
 {#if quickTest}<QuickTest seed={quickTest.seed} onclose={()=>quickTest=null}/>{/if}
 
 <style>

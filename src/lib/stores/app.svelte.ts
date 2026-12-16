@@ -17,7 +17,7 @@ import { gameSettings } from './game-settings.svelte';
 import { modeLabel } from '../launch-modes';
 import { libraryUpdate, markOfferNotified, needsDownload, offerDismissed, offerNotified, sizeLabel } from '../plugins/native-offer';
 import { screeningConfirm } from '../plugins/safety';
-import type { Category, Conflict, ConflictReviewSummary, Mod, ModTask, PlatformPlugin, PluginAction, Profile, Route, Server } from '../types';
+import type { Category, Conflict, ConflictReviewSummary, Mod, ModTask, PlatformPlugin, PluginAction, Profile, Route, Server, ModCollection, WorkshopGroup } from '../types';
 
 /** Mod 页最外层（不属于任何分类） */
 export const ROOT = 'all';
@@ -81,6 +81,7 @@ class AppState {
 
   game = $state<Snapshot['game']>(null!);
   mods = $state<Snapshot['mods']>([]);
+  modCollections = $state<ModCollection[]>([]);
   modState = $state<Snapshot['modState']>({ writable: false, addonListPath: '' });
   conflictReviews = $state.raw<Record<string, ConflictReviewSummary>>({});
   categories = $state<Snapshot['categories']>([]);
@@ -148,7 +149,7 @@ class AppState {
       gameSettings.effective = null;
     }
     Object.assign(this, {
-      mods: s.mods, modState: s.modState ?? { writable: false, addonListPath: '' }, categories: s.categories,
+      mods: s.mods, modCollections: s.modCollections ?? [], modState: s.modState ?? { writable: false, addonListPath: '' }, categories: s.categories,
       launchConfig: s.launch ?? this.launchConfig,
       conflicts: s.conflicts, conflictReviews: s.conflictReviews ?? {}, runtime: s.runtime, dxvk: s.dxvk, plugins: s.plugins,
       issues: s.issues, installations: s.installations, capabilities: s.capabilities, checkedAt: s.checkedAt,
@@ -658,10 +659,10 @@ class AppState {
     }
   }
   /** 创意工坊条目加入下载队列；返回成功加入的数量 */
-  async downloadWorkshop(ids: string[]): Promise<number> {
+  async downloadWorkshop(ids: string[], groups?: WorkshopGroup[]): Promise<number> {
     let queued = 0;
     for (let i = 0; i < ids.length; i += 32) {
-      try { queued += (await api.workshopDownload(ids.slice(i, i + 32))).taskIds.length; }
+      try { queued += (await api.workshopDownload(ids.slice(i, i + 32), groups)).taskIds.length; }
       catch (e) { this.toast(errorText(e)); break; }
     }
     if (queued) sfx.play('download');

@@ -217,6 +217,15 @@ fn remap(settings: &Value, root: &str, changes: &[Value], mods: &[Value]) -> Val
         }
     }
     next["favoriteRefs"] = json!(refs);
+    if let Some(groups) = next["modCollections"][&key].as_array_mut() {
+        for group in groups {
+            for id in group["modIds"].as_array_mut().into_iter().flatten() {
+                if let Some(new) = id.as_str().and_then(|id| map.get(id)) {
+                    *id = json!(new);
+                }
+            }
+        }
+    }
     // Reviews contain filename pairs and package versions; recompute them after the change.
     if let Some(reviews) = next["modConflictReviews"].as_array_mut() {
         reviews.retain(|r| {

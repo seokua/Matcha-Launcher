@@ -66,6 +66,7 @@ export interface ModMeta {
   inbox?: boolean;
 }
 export interface FavoriteCollection { id: string; name: string; modIds: string[] }
+export interface ModCollection { id: string; name: string; modIds: string[]; automatic?: boolean; family?: string }
 export interface FavoriteReference extends Pick<Mod,'id'|'title'|'file'|'author'|'dirs'|'sizeMB'|'updatedAt'|'hasThumbnail'|'soundCount'> {
   absolutePath: string;
   missing?: boolean;
@@ -167,6 +168,7 @@ export interface WorkshopItem {
 export interface WorkshopGroup {
   rootId: string; title: string; kind: 'item' | 'collection'; memberIds: string[];
   relationStatus: 'complete' | 'unverified'; warnings: string[];
+  memberTitles?: Record<string,string>;
 }
 export interface ModRenamePreview {
   gameRoot: string; signature: string; automatic: boolean; name?: string;

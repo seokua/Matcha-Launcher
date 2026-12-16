@@ -12,6 +12,7 @@ import { verifyServerControls } from './servers.mjs';
 import { verifyWelcome, verifyL4nToggle } from './welcome.mjs';
 import { verifyVpkRename } from './vpk-rename.mjs';
 import { verifyGameWindow } from './game-window.mjs';
+import { verifyMapCollections, collectionFixtureSettings } from './map-collections.mjs';
 
 const project=fileURLToPath(new URL('../../',import.meta.url));
 const workshopNetwork=process.argv.includes('--workshop-network');
@@ -21,6 +22,7 @@ const workshopDownload=process.argv.includes('--workshop-download');
 const serverConnect=process.argv.includes('--server-connect');
 const welcomeOnly=process.argv.includes('--welcome');
 const vpkRenameOnly=process.argv.includes('--vpk-rename');
+const mapCollectionsOnly=process.argv.includes('--map-collections');
 const gameWindowOnly=process.argv.includes('--game-window');
 assert.ok(process.versions.bun,'Run this check with Bun');
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'matcha-desktop-smoke-'));
@@ -55,6 +57,7 @@ try {
   const data=path.join(base,'data');await fs.mkdir(data);
   await fs.writeFile(path.join(data,'settings.json'),JSON.stringify({
     version:1,gameRoot:game.gameRoot,profiles:[{id:'default',name:'默认方案',modIds:[],pluginIds:[]}],
+    ...(mapCollectionsOnly ? collectionFixtureSettings(game.gameRoot) : {}),
     activeProfileId:'default',categories:[{id:'cat-none',name:'未分类',builtin:true}],assignments:{},modMeta:{},favoriteCollections:[],
   }));
   const vitePort=await port(),debugPort=await port();
@@ -113,7 +116,10 @@ try {
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression});if(r.result?.exceptionDetails)throw Error(JSON.stringify(r));return r.result?.result?.value;};
   const ipc=(command,params={},approved=false)=>evaluate(`window.__TAURI_INTERNALS__.invoke('beacon_call',${JSON.stringify({command,params,confirmation:{approved,source:'user'}})})`);
   const browser=(action,params={})=>evaluate(`window.__TAURI_INTERNALS__.invoke('browser_call',${JSON.stringify({action,params})})`);
-  if(gameWindowOnly) {
+  if(mapCollectionsOnly) {
+    console.log('Checking automatic map collections and one-card management');
+    await verifyMapCollections({ipc,evaluate,gameRoot:game.gameRoot});
+  } else if(gameWindowOnly) {
     console.log('Checking game exit, window restore and stop controls');
     await verifyGameWindow(evaluate, game.gameRoot);
   } else if(vpkRenameOnly) {
@@ -265,7 +271,7 @@ try {
   if(serverConnect) console.log(JSON.stringify({homepageConnection:true,serverListConnection:true,friendConnection:true,copyFallback:true,gameStatePreserved:true,gracefulExit:true}));
   if(welcomeOnly) console.log(JSON.stringify({welcomeIntro:true,gameEnvironment:true,appearance:true,summary:true,reopen:true,skip:true,updateFailureMessage:true,l4nToggle:true,nextLaunchCount:true,gracefulExit:true}));
   if(gameWindowOnly) console.log(JSON.stringify({gameStop:true,windowRestore:true,closeToTray:true,hiddenAfterGameExit:true,repeatedClose:true,gracefulExit:true}));
-  if(!serverConnect&&!welcomeOnly&&!vpkRenameOnly&&!gameWindowOnly) {
+  if(!serverConnect&&!welcomeOnly&&!vpkRenameOnly&&!gameWindowOnly&&!mapCollectionsOnly) {
   console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
   }
 } catch (error) {

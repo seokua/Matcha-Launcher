@@ -584,6 +584,15 @@ impl GameMaps {
             .map_err(|_| Error::new("service_poisoned", "服务需要重启。"))?;
         let mut imported = Vec::new();
         let mut names = std::collections::HashSet::new();
+        let kind = text(&receipt["item"], "typeLabel").to_lowercase();
+        let map_title = if ["campaign", "map", "地图", "战役"]
+            .iter()
+            .any(|label| kind.contains(label))
+        {
+            receipt["item"]["title"].clone()
+        } else {
+            Value::Null
+        };
         for source in array(&receipt["files"]) {
             let source_path = Path::new(source.as_str().ok_or_else(response)?);
             owned(&folder, source_path)?;
@@ -621,9 +630,18 @@ impl GameMaps {
             let mut next = settings.clone();
             let mod_id = text(&result, "id");
             next["modMeta"][mod_id]["inbox"] = json!(true);
-            next["modOrigins"][mod_id] = json!({"pageUrl":receipt["item"]["url"],"title":receipt["item"]["title"],"downloadId":task_id});
+            next["modOrigins"][mod_id] = json!({"pageUrl":receipt["item"]["url"],"title":receipt["item"]["title"],"downloadId":task_id,"mapTitle":map_title});
             s.save(&settings, next, ctx)?;
             imported.push(mod_id.to_owned());
+        }
+        if map_title.is_string() {
+            let settings = s.settings()?;
+            let mut next = settings.clone();
+            let mods = array(&s.scan(&settings, text(request, "gameRoot"), false, ctx)?["mods"]);
+            super::mod_collections::auto_group(&mut next, text(request, "gameRoot"), &mods);
+            if next != settings {
+                s.save(&settings, next, ctx)?;
+            }
         }
         receipt["result"] = json!({"modId":imported.first(),"imported":imported,"archiveName":receipt["download"]["name"],"dir":folder,"done":size,"total":size,"bytesPerSecond":0});
         storage::write_json(&receipt_file, &receipt)?;

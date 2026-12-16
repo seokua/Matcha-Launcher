@@ -87,7 +87,12 @@
     if (!toDownload.length) return;
     phase = 'sending';
     try {
-      const n = await app.downloadWorkshop(toDownload.map(i => i.id));
+      const known = new Map(items.filter(item => item.inLibrary || checked.has(item.id)).map(item => [item.id,item.title]));
+      const grouping = groups.map(group => {
+        const memberIds = group.memberIds.filter(id => known.has(id));
+        return { ...group, memberIds, memberTitles: Object.fromEntries(memberIds.map(id => [id,known.get(id)!])) };
+      });
+      const n = await app.downloadWorkshop(toDownload.map(i => i.id), grouping);
       if (n) { app.toast(`已加入 ${n} 个文件，下载后在 Mod 页管理和一键命名`); onclose(); }
       else phase = 'list';
     } catch (e) { error = errorText(e); phase = 'list'; }

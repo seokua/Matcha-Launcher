@@ -115,6 +115,9 @@ impl Service {
     ) -> Result<Value> {
         let root = self.root(settings)?;
         match command {
+            "save-mod-collection" | "dissolve-mod-collection" => {
+                self.mod_collection_command(command, p, settings, confirmation, ctx)
+            }
             "mod-conflict-files"
             | "set-mod-conflict-reviewed"
             | "disable-mod-conflict-provider" => {
@@ -588,17 +591,26 @@ impl Service {
             "workshop-preview-cancel" => Ok(json!({})),
             "workshop-download" => {
                 approved(confirmation)?;
-                let root = self.require_root(settings, p)?;
+                let _guard = self
+                    .mutation
+                    .lock()
+                    .map_err(|_| Error::new("service_poisoned", "服务需要重启。"))?;
+                let current = self.settings()?;
+                let root = self.require_root(&current, p)?;
                 let ids = p["ids"]
                     .as_array()
                     .filter(|v| !v.is_empty() && v.len() <= 100)
                     .ok_or_else(|| Error::new("invalid_argument", "请选择工坊条目。"))?;
                 let mut tasks = Vec::new();
+                if ids.iter().any(|id| {
+                    !id.as_str()
+                        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                }) {
+                    return Err(Error::new("invalid_argument", "工坊 ID 无效。"));
+                }
+                self.remember_map_downloads(p, &root, &current, ctx)?;
                 for id in ids {
-                    let id = id
-                        .as_str()
-                        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-                        .ok_or_else(|| Error::new("invalid_argument", "工坊 ID 无效。"))?;
+                    let id = id.as_str().unwrap();
                     tasks.push(
                         self.tasks
                             .create("download", json!({"id":id,"gameRoot":root}), id)?["taskId"]
@@ -896,6 +908,8 @@ impl Service {
                 let id = format!("{}.vpk", text(&request, "id"));
                 next["modMeta"][&id]["inbox"] = json!(true);
                 next["modSources"][super::mod_rename::root_key(root)][&id] = json!({"source":"workshop","workshopId":request["id"],"title":staged["item"]["title"],"author":staged["item"]["author"]});
+                let mods = array(&self.scan(&next, root, false, ctx)?["mods"]);
+                super::mod_collections::auto_group(&mut next, root, &mods);
                 self.save(&settings, next, ctx)?;
                 self.enable_new(&self.settings()?, root, json!([id]), ctx)?;
                 result["modId"] = json!(id);

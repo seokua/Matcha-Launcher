@@ -1,5 +1,5 @@
 import { call } from './bridge';
-import type { FavoriteCollection, FavoriteEdit, FavoriteReference } from '../types';
+import type { FavoriteCollection, FavoriteEdit, FavoriteReference, ModCollection } from '../types';
 import type { ConflictReviewSummary } from '../types';
 import type { LaunchConfiguration, LaunchMode, ModCreator, ModTask, ModSound, TrashEntry, WorkshopItem, WorkshopGroup, WorkshopQuery, WorkshopPage, ModRenamePreview, NativeLibrariesState, NativeLibraryPlan, NativeLibraryDownloadPlan, DllScreening, L4nPluginsState, L4nPluginPlan, PluginOverlayFields, IntakeResult, IntakeDetails, IntakeImportPlan } from '../types';
 import type { Category, Conflict, DxvkRuntime, GameInfo, Mod, ModMeta, PlatformPlugin, PlatformRuntime, Profile, Server, ServerLayout, SteamProfile } from '../types';
@@ -24,6 +24,7 @@ export interface Snapshot {
   /** L4N 子插件 */
   l4nPlugins?: L4nPluginsState;
   mods: Mod[]; categories: Category[]; profiles: Profile[]; activeProfileId: string;
+  modCollections?: ModCollection[];
   conflicts: Conflict[]; servers: Server[];
   conflictReviews?: Record<string, ConflictReviewSummary>;
   modState: { writable: boolean; addonListPath: string; missingByProfile?: Record<string, string[]> };
@@ -42,6 +43,8 @@ export interface Snapshot {
   serverLayout?: ServerLayout;
 }
 export const api = {
+  saveModCollection: (collection: Pick<ModCollection, 'name' | 'modIds'> & { id?: string }, gameRoot: string) => call<{ id: string }>('save-mod-collection', { collection, gameRoot }, true),
+  dissolveModCollection: (id: string, gameRoot: string) => call('dissolve-mod-collection', { id, gameRoot }, true),
   previewModRename: (ids: string[], gameRoot: string, automatic = true, name = '') => call<ModRenamePreview>('mod-rename-preview', { ids, gameRoot, automatic, name }),
   applyModRename: (plan: ModRenamePreview) => call<{ count: number; changes: { id: string; newId: string }[] }>('mod-rename-apply', { ids: plan.changes.map(c => c.id), gameRoot: plan.gameRoot, automatic: plan.automatic, name: plan.name, signature: plan.signature }, true),
   dllSourceFetch: (url: string, type: 'github' | 'workshop') => call<{ sourceId: string; title: string; assets: { id: string; name: string; size: number | null }[] }>('dll-source-fetch', { url, type }),
@@ -130,7 +133,7 @@ export const api = {
     call<WorkshopPreviewResult>('workshop-preview', { id, size, requestId }),
   cancelWorkshopPreview: (requestId: string) => call('workshop-preview-cancel', { requestId }),
   workshopOpen: (id?: string) => call('workshop-open', { id }),
-  workshopDownload: (ids: string[]) => call<{ taskIds: string[] }>('workshop-download', { ids }, true),
+  workshopDownload: (ids: string[], groups?: WorkshopGroup[]) => call<{ taskIds: string[] }>('workshop-download', { ids, groups }, true),
   taskList: () => call<ModTask[]>('task-list'),
   taskCancel: (taskId: string) => call<ModTask>('task-cancel', { taskId }),
   taskRetry: (taskId: string) => call<ModTask>('task-retry', { taskId }, true),
