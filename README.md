@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.11**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.12**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
 ## 使用
 
@@ -24,7 +24,7 @@ Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。�
 
 首次引导包含欢迎与「开始设置」、游戏和运行环境检测、配色与壁纸选择、设置摘要；可跳过或在「设置 → 关于 → 欢迎引导」重新打开。检查更新失败时显示 GitHub 与 HTTP 状态码（如 `HTTP403`），不展示原始异常和请求 URL。
 
-VPK 资源路径优先按 UTF-8 读取，旧 GBK/GB18030 路径以提示显示，可正常选入方案。无效编码、非法路径和损坏数据仍按原校验规则处理。
+VPK 资源路径优先按 UTF-8 读取，兼容旧 GBK/GB18030 和俄文 Windows-1251 路径，详情显示实际使用的旧编码，可正常选入方案。原始路径字节保留，非法路径和损坏数据仍按原校验规则处理。
 
 [使用手册](docs/platform/MATCHA_DESKTOP.md) · [Mod](docs/platform/MODS.md) · [服务器](docs/platform/SERVERS.md)
 

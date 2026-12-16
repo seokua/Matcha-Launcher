@@ -52,7 +52,11 @@ fn int(bytes: &[u8], at: usize) -> Result<u32> {
             .map_err(|_| invalid("VPK 条目被截断。"))?,
     ))
 }
-fn text(bytes: &[u8], at: &mut usize, legacy_encoding: &mut bool) -> Result<String> {
+fn text(
+    bytes: &[u8],
+    at: &mut usize,
+    legacy_encodings: &mut BTreeSet<&'static str>,
+) -> Result<String> {
     let remaining = bytes
         .get(*at..)
         .ok_or_else(|| invalid("VPK 目录被截断。"))?;
@@ -64,13 +68,22 @@ fn text(bytes: &[u8], at: &mut usize, legacy_encoding: &mut bool) -> Result<Stri
     let value = match std::str::from_utf8(&remaining[..len]) {
         Ok(value) => value.to_owned(),
         Err(_) => {
-            let (value, errors) =
-                encoding_rs::GB18030.decode_without_bom_handling(&remaining[..len]);
-            if errors {
-                return Err(invalid("VPK 资源路径编码有误。"));
-            }
-            *legacy_encoding = true;
-            value.into_owned()
+            // Keep Chinese legacy paths ahead of the Russian fallback.
+            [
+                (encoding_rs::GB18030, "GB18030"),
+                (encoding_rs::WINDOWS_1251, "Windows-1251"),
+            ]
+            .into_iter()
+            .find_map(|(encoding, label)| {
+                let (value, errors) = encoding.decode_without_bom_handling(&remaining[..len]);
+                if !errors && !value.chars().any(char::is_control) {
+                    legacy_encodings.insert(label);
+                    Some(value.into_owned())
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| invalid("VPK 资源路径编码有误。"))?
         }
     };
     *at += len + 1;
@@ -200,24 +213,24 @@ impl Vpk {
         let mut entries = BTreeMap::new();
         let mut volumes = BTreeMap::<PathBuf, u64>::new();
         let mut at = 0;
-        let mut legacy_encoding = false;
+        let mut legacy_encodings = BTreeSet::new();
         loop {
             let ext_start = at;
-            let ext = text(&tree, &mut at, &mut legacy_encoding)?;
+            let ext = text(&tree, &mut at, &mut legacy_encodings)?;
             let raw_ext = tree[ext_start..at - 1].to_vec();
             if ext.is_empty() {
                 break;
             }
             loop {
                 let dir_start = at;
-                let dir = text(&tree, &mut at, &mut legacy_encoding)?;
+                let dir = text(&tree, &mut at, &mut legacy_encodings)?;
                 let raw_dir = tree[dir_start..at - 1].to_vec();
                 if dir.is_empty() {
                     break;
                 }
                 loop {
                     let name_start = at;
-                    let name = text(&tree, &mut at, &mut legacy_encoding)?;
+                    let name = text(&tree, &mut at, &mut legacy_encodings)?;
                     let raw_name = tree[name_start..at - 1].to_vec();
                     if name.is_empty() {
                         break;
@@ -346,11 +359,14 @@ impl Vpk {
                 "包内未提供 addoninfo.txt，名称使用文件名。".into(),
             )
         };
-        if legacy_encoding {
+        if !legacy_encodings.is_empty() {
             if !warning.is_empty() {
                 warning.push('\n');
             }
-            warning.push_str("VPK 资源路径含旧编码，已按 GB18030 读取。");
+            warning.push_str(&format!(
+                "VPK 资源路径含旧编码，已按 {} 读取。",
+                legacy_encodings.into_iter().collect::<Vec<_>>().join("、")
+            ));
         }
         let after = regular(&file)?;
         if before.len() != after.len() || before.modified()? != after.modified()? {
@@ -495,7 +511,13 @@ impl Vpk {
 mod tests {
     use super::*;
     fn fixture(resource: &[u8], data: &[u8]) -> Vec<u8> {
-        let mut tree = b"txt\0 \0".to_vec();
+        fixture_path(b"txt", b" ", resource, data)
+    }
+    fn fixture_path(ext: &[u8], directory: &[u8], resource: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut tree = ext.to_vec();
+        tree.push(0);
+        tree.extend_from_slice(directory);
+        tree.push(0);
         tree.extend_from_slice(resource);
         tree.push(0);
         tree.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
@@ -585,6 +607,77 @@ mod tests {
     }
 
     #[test]
+    fn reads_ravine_windows1251_paths_without_blocking_mod_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = dir.path().join("left4dead2");
+        fs::create_dir_all(content.join("addons")).unwrap();
+        let file = content.join("addons/ravine.vpk");
+        let ctx = Context::default();
+        for (directory, name, path) in [
+            (
+                b"materials/models/survivors/teenangst/\xea\xee\xef\xe8\xe8".as_slice(),
+                b"zoey_head2".as_slice(),
+                "materials/models/survivors/teenangst/копии/zoey_head2.vtf",
+            ),
+            (
+                b"materials/models/survivors/manager".as_slice(),
+                b"\xca\xee\xef\xe8\xff louis_color2".as_slice(),
+                "materials/models/survivors/manager/Копия louis_color2.vtf",
+            ),
+        ] {
+            let data = b"ravine texture";
+            fs::write(&file, fixture_path(b"vtf", directory, name, data)).unwrap();
+            let vpk = Vpk::open(&file).unwrap();
+            let entry = vpk.entry(path).unwrap();
+            assert_eq!(entry.raw_names(), (b"vtf".as_slice(), directory, name));
+            let mut output = Vec::new();
+            entry.copy_to(&mut output, &ctx, true, |_| {}).unwrap();
+            assert_eq!(output, data);
+            let preview = vpk.preview().unwrap();
+            let warning = preview["warning"].as_str().unwrap();
+            assert!(warning.contains("Windows-1251"));
+            assert!(!warning.contains("GB18030"));
+        }
+        let scan = crate::mods::Mods::default()
+            .call(
+                "mod-scan",
+                &json!({"gameRoot":dir.path()}),
+                &Value::Null,
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(scan["mods"].as_array().unwrap().len(), 1);
+        assert_eq!(scan["writable"], true);
+        assert!(scan["mods"][0]["error"].is_null());
+        assert_eq!(scan["mods"][0]["fileCount"], 1);
+    }
+
+    #[test]
+    fn reports_mixed_legacy_encodings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mod.vpk");
+        let mut bytes = fixture(b"\xb8\xb1\xb1\xbe", b"Chinese");
+        bytes.pop();
+        bytes.extend_from_slice(&fixture(b"\xca\xee\xef\xe8\xff", b"Russian")[12..]);
+        let tree_size = (bytes.len() - 12) as u32;
+        bytes[8..12].copy_from_slice(&tree_size.to_le_bytes());
+        fs::write(&file, bytes).unwrap();
+        let vpk = Vpk::open(&file).unwrap();
+        assert_eq!(
+            vpk.entry("副本.txt").unwrap().read(1024).unwrap(),
+            b"Chinese"
+        );
+        assert_eq!(
+            vpk.entry("Копия.txt").unwrap().read(1024).unwrap(),
+            b"Russian"
+        );
+        assert!(vpk.preview().unwrap()["warning"]
+            .as_str()
+            .unwrap()
+            .contains("GB18030、Windows-1251"));
+    }
+
+    #[test]
     fn preserves_utf8_and_rejects_invalid_legacy_paths() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("mod.vpk");
@@ -596,10 +689,13 @@ mod tests {
             .unwrap()
             .contains("GB18030"));
         for name in [
-            b"invalid\xff".as_slice(),
+            b"invalid\x98".as_slice(),
             b"../\xb8\xb1\xb1\xbe",
             b"/\xb8\xb1\xb1\xbe",
             b"C:\\x\xb8\xb1\xb1\xbe",
+            b"../\xca\xee\xef\xe8\xff",
+            b"/\xca\xee\xef\xe8\xff",
+            b"C:\\\xca\xee\xef\xe8\xff",
         ] {
             fs::write(&file, fixture(name, b"data")).unwrap();
             assert_eq!(Vpk::open(&file).err().unwrap().code, "invalid_vpk");

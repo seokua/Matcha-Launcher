@@ -1,9 +1,8 @@
-# Matcha 0.1.11
+# Matcha 0.1.12
 
-- 修复启用“启动游戏后最小化”时，游戏退出后启动器可能卡住、无法操作的问题。
-- 游戏退出后恢复最小化的窗口，不主动抢占焦点；手动收起到托盘的窗口保持收起。
-- 修复恢复窗口后右上角 × 无法收起的问题，支持从托盘重新打开后重复收起。
+- 修复「【Map】峡谷 The Ravine Damned City.vpk」因俄文资源路径编码而无法读取的问题，可正常扫描并选入方案。
+- 兼容 Windows-1251 资源路径，详情显示对应的旧编码提示；继续保留原始路径字节和资源 CRC 校验。
 
-运行 `Matcha_0.1.11_x64-setup.exe` 安装后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
+运行 `Matcha_0.1.12_x64-setup.exe` 安装后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
 
-[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.11/docs/platform/MATCHA_DESKTOP.md)
+[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.12/docs/platform/MATCHA_DESKTOP.md)

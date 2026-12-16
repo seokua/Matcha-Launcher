@@ -297,44 +297,49 @@ mod tests {
     }
 
     #[test]
-    fn server_rebuild_preserves_gb18030_resource_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let payload = bsp(true, false);
-        let (name, _, bad) = encoding_rs::GB18030.encode("海风");
-        assert!(!bad);
-        let mut tree = b"bsp\0maps\0".to_vec();
-        tree.extend(name.as_ref());
-        tree.push(0);
-        tree.extend(crc32fast::hash(&payload).to_le_bytes());
-        tree.extend(0u16.to_le_bytes());
-        tree.extend(0x7fffu16.to_le_bytes());
-        tree.extend(0u32.to_le_bytes());
-        tree.extend((payload.len() as u32).to_le_bytes());
-        tree.extend(0xffffu16.to_le_bytes());
-        tree.extend([0, 0, 0]);
-        let mut bytes = Vec::new();
-        bytes.extend(0x55aa1234u32.to_le_bytes());
-        bytes.extend(1u32.to_le_bytes());
-        bytes.extend((tree.len() as u32).to_le_bytes());
-        bytes.extend(tree);
-        bytes.extend(&payload);
-        let input = dir.path().join("legacy.vpk");
-        std::fs::write(&input, &bytes).unwrap();
-        let output = dir.path().join("server.vpk");
-        trim(&input, &output, &Context::default()).unwrap();
-        let rebuilt = Vpk::open(&output).unwrap();
-        assert_eq!(
-            rebuilt
-                .entry("maps/海风.bsp")
+    fn server_rebuild_preserves_legacy_resource_names() {
+        for (encoding, resource) in [
+            (encoding_rs::GB18030, "海风"),
+            (encoding_rs::WINDOWS_1251, "Копия louis_color2"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let payload = bsp(true, false);
+            let (name, _, bad) = encoding.encode(resource);
+            assert!(!bad);
+            let mut tree = b"bsp\0maps\0".to_vec();
+            tree.extend(name.as_ref());
+            tree.push(0);
+            tree.extend(crc32fast::hash(&payload).to_le_bytes());
+            tree.extend(0u16.to_le_bytes());
+            tree.extend(0x7fffu16.to_le_bytes());
+            tree.extend(0u32.to_le_bytes());
+            tree.extend((payload.len() as u32).to_le_bytes());
+            tree.extend(0xffffu16.to_le_bytes());
+            tree.extend([0, 0, 0]);
+            let mut bytes = Vec::new();
+            bytes.extend(0x55aa1234u32.to_le_bytes());
+            bytes.extend(1u32.to_le_bytes());
+            bytes.extend((tree.len() as u32).to_le_bytes());
+            bytes.extend(tree);
+            bytes.extend(&payload);
+            let input = dir.path().join("legacy.vpk");
+            std::fs::write(&input, &bytes).unwrap();
+            let output = dir.path().join("server.vpk");
+            trim(&input, &output, &Context::default()).unwrap();
+            let rebuilt = Vpk::open(&output).unwrap();
+            assert_eq!(
+                rebuilt
+                    .entry(&format!("maps/{resource}.bsp"))
+                    .unwrap()
+                    .read(1024 * 1024)
+                    .unwrap(),
+                payload
+            );
+            assert!(std::fs::read(output)
                 .unwrap()
-                .read(1024 * 1024)
-                .unwrap(),
-            payload
-        );
-        assert!(std::fs::read(output)
-            .unwrap()
-            .windows(name.len())
-            .any(|b| b == name.as_ref()));
-        assert_eq!(std::fs::read(input).unwrap(), bytes);
+                .windows(name.len())
+                .any(|b| b == name.as_ref()));
+            assert_eq!(std::fs::read(input).unwrap(), bytes);
+        }
     }
 }
