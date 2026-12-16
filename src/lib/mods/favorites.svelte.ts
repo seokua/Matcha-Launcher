@@ -48,10 +48,12 @@ export class ModFavoritesStore {
     if (!ref) return this.host.mod(id);
     const link = ref.library;
     const mod = link?.gameRoot.toLowerCase() === this.host.game.root.toLowerCase() ? this.host.mod(link.modId) : undefined;
-    return mod && (!link?.version || mod.packageVersion === link.version) ? mod : undefined;
+    if (ref.missing) return undefined;
+    const sameFile = mod?.absolutePath?.replaceAll('\\', '/').toLowerCase() === ref.absolutePath.replaceAll('\\', '/').toLowerCase();
+    return mod && (sameFile || !link?.version || mod.packageVersion === link.version) ? mod : undefined;
   }
   importFavoriteSources(ids: string[]) {
-    return this.host.perform('导入收藏副本', async () => {
+    return this.host.perform('导入收藏原文件', async () => {
       const root = this.host.game.root;
       for (const id of new Set(ids)) if (!this.favoriteMod(id)) await api.importFavorite(id, root);
       return true;
@@ -75,7 +77,7 @@ export class ModFavoritesStore {
     } catch (e) { this.host.toast(errorText(e)); }
   }
   private confirmShelfDuplicates(duplicates: { name: string; file: string; previous: string; incoming: string }[]) {
-    return !duplicates.length || this.host.confirm('收藏夹中有同名文件', '替换会更新收藏副本，保留所在合集。方案和原文件保持原样。', '替换', {
+    return !duplicates.length || this.host.confirm('收藏夹中有同名文件', '替换会更新收藏指向的文件，保留所在合集。方案和原文件保持原样。', '替换', {
       lists: duplicates.map((d, i) => ({
         title: duplicates.length === 1 ? d.file : (i + 1) + '. ' + d.file,
         rows: [{ k: '已有收藏', v: d.name + ' · ' + d.previous }, { k: '替换来源', v: d.incoming }],

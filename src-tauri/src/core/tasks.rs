@@ -104,6 +104,9 @@ fn now() -> String {
 fn view(r: &Value) -> Value {
     let mut v = r.clone();
     v.as_object_mut().expect("task").remove("request");
+    if !v["gameRoot"].is_string() {
+        v["gameRoot"] = r["request"]["gameRoot"].clone();
+    }
     v["pausable"] = json!(
         ["download", "extract"].contains(&r["kind"].as_str().unwrap_or_default())
             && r["cancelable"] == true
@@ -147,6 +150,56 @@ fn settings(p: &Value, base: &Value) -> Result<Value> {
     Ok(v)
 }
 impl Tasks {
+    pub(super) fn remap_mods(&self, root: &str, changes: &[Value]) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::new("service_poisoned", "任务服务需要重启。"))?;
+        let mut tasks = state.tasks.clone();
+        let mut updated = Vec::new();
+        for task in &mut tasks {
+            if !crate::game::same_path(
+                std::path::Path::new(
+                    task["gameRoot"]
+                        .as_str()
+                        .or_else(|| task["request"]["gameRoot"].as_str())
+                        .unwrap_or_default(),
+                ),
+                std::path::Path::new(root),
+            ) {
+                continue;
+            }
+            if let Some(change) = changes.iter().find(|c| {
+                c["id"] == task["modId"]
+                    || task["kind"] == "download"
+                        && task["modId"].is_null()
+                        && c["id"]
+                            == format!("{}.vpk", task["request"]["id"].as_str().unwrap_or_default())
+            }) {
+                task["gameRoot"] = json!(root);
+                task["modId"] = change["newId"].clone();
+                task["request"]["renamedModId"] = change["newId"].clone();
+                task["updatedAt"] = json!(now());
+                for field in ["file", "output"] {
+                    if task[field].is_string() {
+                        task[field] = json!(std::path::Path::new(root)
+                            .join("left4dead2/addons")
+                            .join(change["newId"].as_str().unwrap_or_default()));
+                    }
+                }
+                updated.push(task.clone());
+            }
+        }
+        if updated.is_empty() {
+            return Ok(());
+        }
+        storage::write_json(&self.file, &json!({"version":1,"tasks":tasks}))?;
+        state.tasks = tasks;
+        for task in &updated {
+            self.emit(task);
+        }
+        Ok(())
+    }
     pub fn new(directory: PathBuf) -> Result<Self> {
         let file = directory.join("tasks.json");
         let data = storage::read_json(&file, json!({"version":1,"tasks":[]}))?;
@@ -254,6 +307,7 @@ impl Tasks {
             return Ok(json!({"taskId":task["taskId"]}));
         }
         let mut task = json!({"taskId":id,"kind":kind,"title":title,"request":request,"state":"queued","cancelable":true,"done":0,"total":null,"unit":"bytes","createdAt":now(),"updatedAt":now()});
+        task["gameRoot"] = task["request"]["gameRoot"].clone();
         for k in ["sourceId", "source"] {
             if let Some(v) = task["request"].get(k).cloned() {
                 task[k] = v;
@@ -363,7 +417,19 @@ impl Tasks {
                 .contains(&task["state"].as_str().unwrap_or_default())
             {
                 match result {
-                    Ok(result) => {
+                    Ok(mut result) => {
+                        if task["request"]["renamedModId"].is_string()
+                            && result["modId"].is_string()
+                        {
+                            result["modId"] = task["request"]["renamedModId"].clone();
+                            if result["file"].is_string() {
+                                result["file"] = json!(std::path::Path::new(
+                                    task["gameRoot"].as_str().unwrap_or_default()
+                                )
+                                .join("left4dead2/addons")
+                                .join(result["modId"].as_str().unwrap_or_default()));
+                            }
+                        }
                         task["state"] = json!("done");
                         if let Some(patch) = result.as_object() {
                             task.as_object_mut().unwrap().extend(patch.clone());
@@ -592,6 +658,32 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn renaming_download_records_survives_late_completion_and_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::new(dir.path().to_owned()).unwrap();
+        let task = tasks
+            .create(
+                "download",
+                json!({"id":"123","gameRoot":"C:/game"}),
+                "campaign",
+            )
+            .unwrap();
+        let id = task["taskId"].as_str().unwrap();
+        tasks.state.lock().unwrap().tasks[0]["state"] = json!("running");
+        tasks
+            .remap_mods("C:/game", &[json!({"id":"123.vpk","newId":"campaign.vpk"})])
+            .unwrap();
+        tasks.finish(
+            id,
+            Ok(json!({"modId":"123.vpk","file":"C:/game/left4dead2/addons/123.vpk"})),
+        );
+        assert_eq!(tasks.list().unwrap()[0]["modId"], "campaign.vpk");
+        assert_eq!(
+            Tasks::new(dir.path().to_owned()).unwrap().list().unwrap()[0]["modId"],
+            "campaign.vpk"
+        );
+    }
     use std::sync::{atomic::Ordering, mpsc};
 
     #[test]

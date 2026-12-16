@@ -49,7 +49,7 @@
   import SoundList from '../components/SoundList.svelte';
   import TrashView from '../components/TrashView.svelte';
   import WorkshopDialog from '../components/WorkshopDialog.svelte';
-  import ModExportDialog from '../components/ModExportDialog.svelte';
+  import ModRenameDialog from '../components/ModRenameDialog.svelte';
   import FavoriteLibrary from '../components/FavoriteLibrary.svelte';
   import { favoriteMenu, setFavoriteMembers } from '../components/favorite-menus';
   import FavoriteCollectionDialog from '../components/FavoriteCollectionDialog.svelte';
@@ -74,7 +74,7 @@
   let editValue = $state('');
   function startEdit(next: NonNullable<Edit>, value: string) { edit = next; editValue = value; }
   let selected = $state<string[]>([]);
-  let exportIds = $state<string[] | null>(null);
+  let renameIds = $state<string[] | null>(null);
   let anchor: string | null = null;
   let detailId = $state<string | null>(null);
   let nameEditor = $state.raw<{ mod: Mod; gameRoot: string; trigger: HTMLElement } | null>(null);
@@ -343,7 +343,7 @@
     ];
   }
   function shortcutsBlocked(e: Event) {
-    return e.defaultPrevented || welcome.open || quickTest || conflictFilesOpen || menu || workshop || collectionDialog || nameEditor || app.confirmation || edit ||
+    return e.defaultPrevented || welcome.open || quickTest || conflictFilesOpen || menu || workshop || collectionDialog || nameEditor || renameIds || app.confirmation || edit ||
       (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], dialog, [role="dialog"]'));
   }
   /** 在 Mod 页按 Ctrl+V：剪贴板里是工坊链接就直接打开下载对话框 */
@@ -527,7 +527,7 @@
       items.push({ label: playing ? '停止试听' : hasGunSounds(one) ? '试听枪声' : '试听声音', icon: playing ? Square : Volume2, run: () => void player.preview(one) });
     }
     const readable = mods.filter((m) => !m.error);
-    items.push({ label: '命名打包导出…', icon: PackageOpen, disabled: mods.some(isPkg) ? '请选择普通 VPK' : false, run: () => exportIds = [...ids] });
+    items.push({ label: one ? '重命名文件…' : '一键命名…', icon: Pencil, disabled: mods.some(isPkg) ? '请选择普通 VPK' : busyReason || false, run: () => renameIds = [...ids] });
     items.push({
       label: readable.length > 1 ? `解包到桌面（${readable.length}）` : '解包到桌面', icon: PackageOpen,
       disabled: readable.length ? false : '解析失败的 Mod 不能解包',
@@ -987,7 +987,7 @@
     {#if selected.length}
       <div class="toolbar bulk">
         <span class="picked">已选 <b class="mono">{selected.length}</b> 项</span>
-        <button class="btn" disabled={selected.some(id => isPkg(app.mod(id)))} onclick={() => exportIds = [...selected]}><PackageOpen size={14}/>打包导出…</button>
+        <button class="btn" disabled={selected.some(id => isPkg(app.mod(id)))} onclick={() => renameIds = [...selected]}><Pencil size={14}/>一键命名…</button>
         {#if !lib}
           <button class="btn" disabled={!!app.busy} onclick={() => setInProfile(selected, prof.id, true)}>启用</button>
           <button class="btn" disabled={!!app.busy} onclick={() => setInProfile(selected, prof.id, false)}>停用</button>
@@ -1423,7 +1423,7 @@
   {#if menu}<Menu items={menu.items} x={menu.x} y={menu.y} onclose={closeMenu} />{/if}
 {/key}
 {#if workshop}<WorkshopDialog initial={workshop.text} onclose={() => (workshop = null)} />{/if}
-{#if exportIds}<ModExportDialog ids={exportIds} onclose={() => exportIds = null}/>{/if}
+{#if renameIds}<ModRenameDialog ids={renameIds} gameRoot={app.game.root} onclose={() => renameIds = null} onrenamed={(changes) => { selected = changes.map(c => c.newId); if (detailId) detailId = changes.find(c => c.id === detailId)?.newId ?? detailId; }}/>{/if}
 {#if nameEditor}<ModNameDialog mod={nameEditor.mod} gameRoot={nameEditor.gameRoot} onclose={closeNameEditor} />{/if}
 {#if collectionDialog}<FavoriteCollectionDialog fromLibrary {...collectionDialog} onclose={() => collectionDialog = null} onsaved={id => { collectionDialog = null; openCollection(id); }} />{/if}
 {#if quickTest}<QuickTest seed={quickTest.seed} onclose={()=>quickTest=null}/>{/if}

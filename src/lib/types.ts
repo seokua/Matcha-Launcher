@@ -68,8 +68,8 @@ export interface ModMeta {
 export interface FavoriteCollection { id: string; name: string; modIds: string[] }
 export interface FavoriteReference extends Pick<Mod,'id'|'title'|'file'|'author'|'dirs'|'sizeMB'|'updatedAt'|'hasThumbnail'|'soundCount'> {
   absolutePath: string;
+  missing?: boolean;
   referenceKind: 'vpk' | 'folder';
-  ownedPath?:string;
   library?: {gameRoot:string;modId:string;version?:string;alternatives?:string[]};
 }
 export type FavoriteEntry = Mod | FavoriteReference;
@@ -82,8 +82,6 @@ export type FavoriteEdit =
   | { action: 'move'; collectionId: string; targetId: string; after: boolean };
 
 export interface ModTask {
-  outputs?: string[];
-  exportMode?: 'distribution' | 'server';
   output?: string;
   favoriteImport?: boolean;
   taskId: string;
@@ -93,7 +91,7 @@ export interface ModTask {
   sourceId?: string;
   /** platform-* 是外部平台的下载、操作和带规则的启动，在插件页显示，不进 Mod 任务托盘。
    *  L4N / DXVK 按需下载、DLL 模组拉新版本也用 platform-download，sourceId 为 native:l4n / native:dxvk / plugin:<模组 ID> */
-  kind: 'extract' | 'pack' | 'export' | 'download' | 'platform-download' | 'plugin-update' | 'dll-source-download';
+  kind: 'extract' | 'pack' | 'download' | 'platform-download' | 'plugin-update' | 'dll-source-download';
   gameRoot: string;
   title: string;
   state: 'queued' | 'running' | 'paused' | 'verifying' | 'done' | 'failed' | 'canceled';
@@ -170,11 +168,9 @@ export interface WorkshopGroup {
   rootId: string; title: string; kind: 'item' | 'collection'; memberIds: string[];
   relationStatus: 'complete' | 'unverified'; warnings: string[];
 }
-export interface ModExportPreview {
-  selection: { ids: string[]; gameRoot: string; title: string; prefix: string; mode: 'distribution' | 'server' };
-  signature: string; totalBytes: number; zipParts: number | null;
-  files: { name: string; originalName: string; bytes: number; title: string; modId: string; server?: { keptBytes: number; removedBytes: number; removedFiles: number; dictionaries: { path: string; status: string; message?: string; sha256?: string }[] } }[];
-  warnings: string[]; needsAcknowledgment: boolean;
+export interface ModRenamePreview {
+  gameRoot: string; signature: string; automatic: boolean; name?: string;
+  changes: { id: string; newId: string; oldName: string; newName: string; title: string; changed: boolean; files: { from: string; to: string }[] }[];
 }
 
 export interface WorkshopQuery {

@@ -55,82 +55,32 @@ fn logical_name(r: &Value) -> String {
     };
     name.nfkc().collect::<String>().to_lowercase()
 }
-fn vault_base(p: &Value) -> Result<PathBuf> {
-    let root = Path::new(text(p, "dataDir"));
-    if !root.is_absolute() {
-        return Err(Error::new("unsafe_path", "收藏库需要完整数据目录。"));
+pub(super) fn reference_path(data: &Path, r: &Value) -> Result<PathBuf> {
+    let source = PathBuf::from(text(r, "absolutePath"));
+    if !source.is_absolute()
+        || source
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Error::new("favorite_source_missing", "收藏来源路径无效。"));
     }
-    mod_files::directory(root, false, false)?;
-    Ok(root.join("favorite-files"))
-}
-fn favorite_path(base: &Path, r: &Value) -> Result<PathBuf> {
-    let id = text(r, "vaultKey");
-    uuid::Uuid::parse_str(id)
-        .map_err(|_| Error::new("favorite_source_missing", "收藏副本标识无效。"))?;
-    let name = text(r, "vaultName");
-    if name.contains(['/', '\\']) || !name.to_lowercase().ends_with(".vpk") {
-        return Err(Error::new(
-            "favorite_source_missing",
-            "收藏副本文件名无效。",
-        ));
-    }
-    mod_files::safe_relative(name)?;
-    Ok(base.join(id).join(name))
-}
-fn version_files(base: &Path, r: &Value) -> Result<Vec<Value>> {
-    let path = favorite_path(base, r)?;
-    let folder = path
-        .parent()
-        .ok_or_else(|| Error::new("unsafe_path", "收藏副本目录无效。"))?;
-    mod_files::directory(base, false, false)?;
-    mod_files::directory(folder, false, false)?;
-    let mut files = Vec::new();
-    for file in fs::read_dir(folder)? {
-        let file = file?;
-        let name = file.file_name().to_string_lossy().into_owned();
-        mod_files::safe_relative(&name)?;
-        if !["vpk", "jpg"].contains(
-            &name
-                .rsplit('.')
-                .next()
-                .unwrap_or_default()
-                .to_lowercase()
-                .as_str(),
-        ) {
-            return Err(Error::new("unsafe_path", "收藏副本目录中出现其他文件。"));
+    // Previously saved copies remain readable when their original file no longer exists.
+    if !mod_files::present(&source)? && r["vaultKey"].is_string() {
+        let id = text(r, "vaultKey");
+        uuid::Uuid::parse_str(id).map_err(|_| Error::new("unsafe_path", "收藏记录需要检查。"))?;
+        let name = text(r, "vaultName");
+        mod_files::safe_relative(name)?;
+        if name.contains(['/', '\\']) {
+            return Err(Error::new("unsafe_path", "收藏记录需要检查。"));
         }
-        let stat = mod_files::regular(&file.path())?;
-        files.push(json!({"file":name,"size":stat.len()}));
-    }
-    files.sort_by(|a, b| text(a, "file").cmp(text(b, "file")));
-    Ok(files)
-}
-fn retained(s: &Value) -> HashSet<String> {
-    let mut result: HashSet<_> = object(&s["favoriteRefs"])
-        .values()
-        .filter_map(|r| r["vaultKey"].as_str().map(str::to_owned))
-        .collect();
-    for row in array(&s["favoriteTrash"]) {
-        if let Some(id) = row["ref"]["vaultKey"].as_str() {
-            result.insert(id.into());
+        let saved = data.join("favorite-files").join(id).join(name);
+        if mod_files::present(&saved)? {
+            return Ok(saved);
         }
     }
-    result
+    Ok(source)
 }
-fn erase(base: &Path, id: &str) -> Result<()> {
-    uuid::Uuid::parse_str(id).map_err(|_| Error::new("unsafe_path", "收藏副本标识无效。"))?;
-    let dir = base.join(id);
-    if !mod_files::present(&dir)? {
-        return Ok(());
-    }
-    // Validate the complete flat version before removing any owned file.
-    let files = version_files(base, &json!({"vaultKey":id,"vaultName":"unused.vpk"}))?;
-    for file in files {
-        fs::remove_file(dir.join(text(&file, "file")))?;
-    }
-    fs::remove_dir(dir)?;
-    Ok(())
-}
+
 fn cover(source: &Path) -> Result<Option<PathBuf>> {
     let name = source
         .with_extension("jpg")
@@ -151,100 +101,37 @@ fn cover(source: &Path) -> Result<Option<PathBuf>> {
     }
     Ok(None)
 }
-fn capture(p: &Value, ctx: &Context) -> Result<Value> {
-    let base = vault_base(p)?;
-    mod_files::directory(&base, true, false)?;
+fn reference(p: &Value, ctx: &Context) -> Result<Value> {
+    ctx.check()?;
     let mut r = p["ref"].clone();
-    let source_path = PathBuf::from(
-        p["source"]
-            .as_str()
-            .unwrap_or_else(|| text(&r, "absolutePath")),
-    );
-    let source = source_path.as_path();
-    if !source.is_absolute() {
-        return Err(Error::new("unsafe_path", "收藏来源需要完整路径。"));
-    }
-    if r["referenceKind"] == "folder"
-        && dunce::canonicalize(&base)?.starts_with(dunce::canonicalize(source)?)
-    {
-        return Err(Error::new(
-            "invalid_argument",
-            "收藏库位于所选素材文件夹内。",
-        ));
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    let dir = base.join(&id);
-    fs::create_dir(&dir)?;
-    let result = (|| {
-        let name = if r["referenceKind"] == "folder" {
-            let mut input = vpk_tasks::call("mod-folder-source", &json!({"file":source}), ctx)?;
-            input["exportDir"] = json!(dir);
-            input["taskId"] = json!(uuid::Uuid::new_v4().to_string());
-            let stage = vpk_tasks::call("mod-pack-stage", &input, ctx)?;
-            let published = vpk_tasks::call("mod-pack-publish", &stage, ctx);
-            vpk_tasks::call(
-                "mod-task-clean",
-                &json!({"stage":stage["stage"],"taskId":stage["taskId"]}),
-                &Context::default(),
-            )?;
-            basename(text(&published?, "output")).to_owned()
-        } else {
-            let vpk = Vpk::open(source)?;
-            let info = vpk.info();
-            let rename = |file: &Path| -> String {
-                let name = file.file_name().unwrap_or_default().to_string_lossy();
-                if let Some(trimmed) = name
-                    .strip_prefix(text(&r, "importPrefix"))
-                    .filter(|_| !text(&r, "importPrefix").is_empty())
-                {
-                    return trimmed.into();
-                }
-                if let Some(wid) = text(&r["library"], "modId").strip_prefix("library:workshop:") {
-                    if name.to_lowercase() == "mod.vpk" || name.to_lowercase() == "mod.jpg" {
-                        return format!(
-                            "{wid}.{}",
-                            file.extension().unwrap_or_default().to_string_lossy()
-                        );
-                    }
-                }
-                name.into_owned()
-            };
-            for file in array(&info["files"]) {
-                ctx.check()?;
-                let file = Path::new(text(&file, "file"));
-                mod_files::copy_exclusive(file, &dir.join(rename(file)), ctx)?;
-            }
-            if let Some(file) = cover(source)? {
-                mod_files::copy_exclusive(&file, &dir.join(rename(&file)), ctx)?;
-            }
-            vpk.validate_unchanged()?;
-            rename(source)
-        };
-        let output = dir.join(&name);
-        let vpk = Vpk::open(&output)?;
-        let info = vpk.info();
-        r["vaultKey"] = json!(id);
-        r["vaultName"] = json!(name);
-        for key in ["dirs", "sizeMB", "soundCount"] {
-            r[key] = info[key].clone();
+    let source = reference_path(Path::new(text(p, "dataDir")), &r)?;
+    if r["referenceKind"] == "folder" {
+        mod_files::directory(&source, false, false)?;
+    } else {
+        let vpk = Vpk::open(&source)?;
+        let info = vpk.inventory();
+        for field in ["dirs", "sizeMB", "soundCount", "updatedAt"] {
+            r[field] = info[field].clone();
         }
-        r["hasThumbnail"] = json!(
-            vpk.entries()
-                .any(|(name, _)| name.eq_ignore_ascii_case("addonimage.jpg"))
-                || cover(&output)?.is_some()
-        );
-        r["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
-        if let Some(o) = r.as_object_mut() {
-            for key in ["recapture", "importPrefix"] {
-                o.remove(key);
-            }
-        }
-        Ok(r)
-    })();
-    if result.is_err() {
-        erase(&base, &id)?;
+        r["hasThumbnail"] = json!(info["hasThumbnail"] == true || cover(&source)?.is_some());
     }
-    result
+    r["absolutePath"] = json!(source);
+    r["referenceOnly"] = json!(true);
+    if !r["referenceKey"].is_string() {
+        r["referenceKey"] = json!(uuid::Uuid::new_v4().to_string());
+    }
+    if let Some(o) = r.as_object_mut() {
+        for field in [
+            "recapture",
+            "importPrefix",
+            "vaultKey",
+            "vaultName",
+            "ownedPath",
+        ] {
+            o.remove(field);
+        }
+    }
+    Ok(r)
 }
 
 fn bookmark(
@@ -273,8 +160,6 @@ fn bookmark(
     let (mut duplicates, mut lines, mut skipped, mut stamps) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let shard_pattern = regex::Regex::new(r"(?i)_\d{3}\.vpk$").expect("static pattern");
-    let import_pattern =
-        regex::Regex::new(r"(?i)^matcha-fav-[a-f0-9-]{36}-").expect("static pattern");
     for raw in paths {
         ctx.check()?;
         if !seen.insert(key(&raw)) {
@@ -330,7 +215,7 @@ fn bookmark(
             if exact.is_none() && matches.len() > 1 {
                 return Err(Error::new(
                     "favorite_duplicate",
-                    "收藏夹已有多个同名副本，请先选择要保留的版本。",
+                    "收藏夹已有多个同名条目，请先选择要保留的记录。",
                 ));
             }
             let linked = known.and_then(|m| {
@@ -342,12 +227,6 @@ fn bookmark(
             let old = exact.or(linked).or(matches.first().copied());
             if let Some(linked) = linked {
                 r["library"]["alternatives"] = linked["library"]["alternatives"].clone();
-                if let Some(prefix) = import_pattern.find(name) {
-                    if name[prefix.end()..].eq_ignore_ascii_case(text(linked, "vaultName")) {
-                        r["file"] = json!(&name[prefix.end()..]);
-                        r["importPrefix"] = json!(prefix.as_str());
-                    }
-                }
             }
             let id = old
                 .map(|r| text(r, "id").to_owned())
@@ -367,7 +246,7 @@ fn bookmark(
             } else {
                 lines.push(json!(format!("{}\n{raw}", text(&r, "title"))));
             }
-            stamps.push(json!([raw, stamp, old.and_then(|r| r.get("vaultKey"))]));
+            stamps.push(json!([raw, stamp, old.and_then(|r| r.get("referenceKey"))]));
             r["id"] = json!(id);
             r["recapture"] = json!(true);
             r["updatedAt"] =
@@ -418,7 +297,7 @@ fn bookmark(
     next["modMeta"] = json!(meta);
     next["favoriteCollections"] = json!(groups);
     Ok(
-        json!({"next":next,"ids":ids,"count":ids.len(),"duplicates":duplicates,"skipped":skipped,"lines":lines,"label":if duplicates.is_empty() {format!("收藏到「{}」",group.map(|c| text(c,"name")).unwrap_or("收藏夹"))} else {"替换收藏副本".into()},"expected":{"group":group.map(|c| &c["id"]),"stamps":stamps,"lines":lines,"skipped":skipped}}),
+        json!({"next":next,"ids":ids,"count":ids.len(),"duplicates":duplicates,"skipped":skipped,"lines":lines,"label":if duplicates.is_empty() {format!("收藏到「{}」",group.map(|c| text(c,"name")).unwrap_or("收藏夹"))} else {"替换收藏引用".into()},"expected":{"group":group.map(|c| &c["id"]),"stamps":stamps,"lines":lines,"skipped":skipped}}),
     )
 }
 
@@ -654,6 +533,12 @@ fn profile_plan(p: &Value) -> Result<Value> {
         if r.is_null() {
             return Err(Error::new("favorite_missing", "收藏已变更。"));
         }
+        if r["referenceOnly"] == true && !Path::new(text(r, "absolutePath")).exists() {
+            return Err(Error::new(
+                "favorite_source_missing",
+                "收藏引用的原文件已移动或删除。",
+            ));
+        }
         let m = mods
             .iter()
             .find(|m| {
@@ -663,11 +548,15 @@ fn profile_plan(p: &Value) -> Result<Value> {
             .ok_or_else(|| Error::new("favorite_unavailable", "请先把所选收藏导入当前 Mod 库。"))?;
         if !m["error"].is_null()
             || m["kind"] == "platform-package"
-            || !r["library"]["version"].is_null() && r["library"]["version"] != m["packageVersion"]
+            || !crate::game::same_path(
+                Path::new(text(r, "absolutePath")),
+                Path::new(text(m, "absolutePath")),
+            ) && !r["library"]["version"].is_null()
+                && r["library"]["version"] != m["packageVersion"]
         {
             return Err(Error::new(
                 "favorite_unavailable",
-                "收藏副本与当前库版本不同，请重新导入。",
+                "收藏引用的文件与当前库版本不同，请重新导入。",
             ));
         }
         let id = text(m, "id").to_owned();
@@ -747,85 +636,69 @@ fn profile_plan(p: &Value) -> Result<Value> {
     )
 }
 
-fn clean(p: &Value, previous: &Value, next: &Value, ctx: &Context) -> Result<()> {
-    let base = vault_base(p)?;
-    let old = retained(previous);
-    let keep = retained(next);
-    for id in old.difference(&keep) {
-        ctx.check()?;
-        erase(&base, id)?;
-    }
-    Ok(())
-}
 fn prepare(p: &Value, ctx: &Context) -> Result<Value> {
     let previous = &p["previous"];
     let mut next = p["next"].clone();
     let mut refs = object(&next["favoriteRefs"]);
     let root = text(p, "gameRoot");
     let mut mods = Mods::default();
-    let result = (|| {
-        for (id, m) in object(&next["modMeta"]) {
-            if m["favorite"] != true
-                || refs.contains_key(&id)
-                || previous["modMeta"][&id]["favorite"] == true
-            {
-                continue;
-            }
-            let source = mods.call(
-                "mod-resolve",
-                &json!({"gameRoot":root,"id":id}),
-                &Value::Null,
-                ctx,
-            )?;
-            let vpk = Vpk::open(Path::new(text(&source, "file")))?;
-            let info = vpk.info();
-            let r = json!({"id":id,"title":info["title"],"file":basename(text(&source,"file")),"author":info["author"],"absolutePath":source["file"],"referenceKind":"vpk","library":{"gameRoot":root,"modId":id}});
-            if refs
-                .values()
-                .any(|old| logical_name(old) == logical_name(&r))
-            {
-                return Err(Error::new(
-                    "favorite_duplicate",
-                    "收藏夹已有同名文件，请从收藏入口选择替换或取消。",
-                ));
-            }
-            refs.insert(id, r);
+    for (id, m) in object(&next["modMeta"]) {
+        if m["favorite"] != true
+            || refs.contains_key(&id)
+            || previous["modMeta"][&id]["favorite"] == true
+        {
+            continue;
         }
-        for r in refs.values_mut() {
-            if r["recapture"] == true || r["vaultKey"].is_null() {
-                let mut params = p.clone();
-                params["ref"] = r.clone();
-                *r = capture(&params, ctx)?;
-            }
-            // Every shelf entry in the new application owns an immutable version.
-            favorite_path(&vault_base(p)?, r)?;
-        }
-        next["favoriteRefs"] = json!(refs);
-        Ok(next.clone())
-    })();
-    if result.is_err() {
-        clean(
-            p,
-            &json!({"favoriteRefs":refs}),
-            previous,
-            &Context::default(),
+        let source = mods.call(
+            "mod-resolve",
+            &json!({"gameRoot":root,"id":id}),
+            &Value::Null,
+            ctx,
         )?;
+        let vpk = Vpk::open(Path::new(text(&source, "file")))?;
+        let info = vpk.info();
+        let r = json!({"id":id,"title":info["title"],"file":basename(text(&source,"file")),"author":info["author"],"absolutePath":source["file"],"referenceKind":"vpk","library":{"gameRoot":root,"modId":id}});
+        if refs
+            .values()
+            .any(|old| logical_name(old) == logical_name(&r))
+        {
+            return Err(Error::new(
+                "favorite_duplicate",
+                "收藏夹已有同名文件，请从收藏入口选择替换或取消。",
+            ));
+        }
+        refs.insert(id, r);
     }
-    result
+    for r in refs.values_mut() {
+        if r["recapture"] == true || r["referenceOnly"] != true {
+            let mut params = p.clone();
+            params["ref"] = r.clone();
+            match reference(&params, ctx) {
+                Ok(reference) => *r = reference,
+                Err(error) if r["recapture"] == true => return Err(error),
+                Err(_) => {}
+            }
+        }
+        reference_path(Path::new(text(p, "dataDir")), r)?;
+    }
+    next["favoriteRefs"] = json!(refs);
+    Ok(next)
 }
-fn same_copy(a: &Value, b: &Value) -> bool {
-    !a.is_null()
-        && !b.is_null()
-        && a["id"] == b["id"]
-        && a["vaultKey"].as_str().is_some()
-        && a["vaultKey"] == b["vaultKey"]
+fn same_reference(a: &Value, b: &Value) -> bool {
+    !a.is_null() && !b.is_null() && a["id"] == b["id"] && a["absolutePath"] == b["absolutePath"]
 }
-fn prepare_trash(p: &Value, previous: &Value, mut next: Value, ctx: &Context) -> Result<Value> {
-    let base = vault_base(p)?;
+fn prepare_trash(previous: &Value, mut next: Value, ctx: &Context) -> Result<Value> {
     let mut bin = array(&next["favoriteTrash"]);
     for (id, r) in object(&previous["favoriteRefs"]) {
         ctx.check()?;
         if !next["favoriteRefs"][&id].is_null() {
+            continue;
+        }
+        if r["referenceKey"].is_string()
+            && object(&next["favoriteRefs"])
+                .values()
+                .any(|next| next["referenceKey"] == r["referenceKey"])
+        {
             continue;
         }
         let memberships: Vec<_> = array(&previous["favoriteCollections"])
@@ -837,12 +710,12 @@ fn prepare_trash(p: &Value, previous: &Value, mut next: Value, ctx: &Context) ->
                     .map(|index| json!({"id":c["id"],"name":c["name"],"index":index}))
             })
             .collect();
-        bin.push(json!({"trashId":format!("favorite-trash:{}",uuid::Uuid::new_v4()),"deletedAt":chrono::Utc::now().to_rfc3339(),"state":"trashed","ref":r,"starred":previous["modMeta"][&id]["favorite"]==true,"memberships":memberships,"files":version_files(&base,&r)?}));
+        bin.push(json!({"trashId":format!("favorite-trash:{}",uuid::Uuid::new_v4()),"deletedAt":chrono::Utc::now().to_rfc3339(),"state":"trashed","ref":r,"starred":previous["modMeta"][&id]["favorite"]==true,"memberships":memberships,"files":[]}));
     }
     bin.retain(|row| {
         row["state"] == "purging"
             || !previous["favoriteRefs"][text(&row["ref"], "id")].is_null()
-            || !same_copy(&row["ref"], &next["favoriteRefs"][text(&row["ref"], "id")])
+            || !same_reference(&row["ref"], &next["favoriteRefs"][text(&row["ref"], "id")])
     });
     next["favoriteTrash"] = json!(bin);
     Ok(next)
@@ -1019,39 +892,38 @@ pub fn call(command: &str, p: &Value, ctx: &Context) -> Result<Value> {
         "favorite-profile-plan" => profile_plan(p),
         "favorite-trash-plan" => trash_plan(p),
         "favorite-settings-save" => {
-            let base = vault_base(p)?;
+            let data = Path::new(text(p, "dataDir"));
+            mod_files::directory(data, false, false)?;
             let file = Path::new(text(p, "settingsFile"));
-            if file.parent() != base.parent()
+            if !data.is_absolute()
+                || file.parent() != Some(data)
                 || file.file_name().is_none_or(|n| n != "settings.json")
             {
                 return Err(Error::new("unsafe_path", "设置文件归属无效。"));
             }
             let prepared = prepare(p, ctx)?;
-            let result = prepare_trash(p, &p["previous"], prepared.clone(), ctx).and_then(|next| {
+            let result = prepare_trash(&p["previous"], prepared.clone(), ctx).and_then(|next| {
                 ctx.check()?;
                 storage::write_json(file, &next)?;
                 Ok(next)
             });
-            match result {
-                Ok(next) => {
-                    let cleanup = clean(p, &p["previous"], &next, &Context::default()).err();
-                    Ok(json!({"settings":next,"cleanupError":cleanup}))
-                }
-                Err(error) => {
-                    clean(p, &prepared, &p["previous"], &Context::default())?;
-                    Err(error)
-                }
-            }
+            let next = result?;
+            Ok(json!({"settings":next,"cleanupError":null}))
         }
-        "favorite-clean" => {
-            clean(p, &p["previous"], &p["next"], ctx)?;
-            Ok(json!({"cleaned":true}))
-        }
+
         "favorite-export" => {
-            let base = vault_base(p)?;
-            let source = favorite_path(&base, &p["ref"])?;
+            let source = reference_path(Path::new(text(p, "dataDir")), &p["ref"])?;
             let parent = Path::new(text(p, "exportDir"));
             mod_files::directory(parent, false, false)?;
+            if p["ref"]["referenceKind"] == "folder" {
+                let mut input = vpk_tasks::call("mod-folder-source", &json!({"file":source}), ctx)?;
+                input["exportDir"] = json!(parent);
+                input["taskId"] = json!(uuid::Uuid::new_v4().to_string());
+                let stage = vpk_tasks::call("mod-pack-stage", &input, ctx)?;
+                let result = vpk_tasks::call("mod-pack-publish", &stage, ctx);
+                vpk_tasks::call("mod-task-clean", &stage, &Context::default())?;
+                return result;
+            }
             let vpk = Vpk::open(&source)?;
             let name = source.file_stem().unwrap_or_default().to_string_lossy();
             for n in 1..=10000 {

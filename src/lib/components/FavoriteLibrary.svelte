@@ -116,11 +116,11 @@
   $effect(()=>()=>{sortStop();clearTimeout(settleTimer);});
   const detail=$derived(scope.find(m=>m.id===detailId));
   const live=$derived(detail && app.favoriteMod(detail.id));
-  const sound=$derived(detail?.soundCount ? {id:'fav-asset:'+detail.id,updatedAt:detail.updatedAt}:undefined);
-  const disk=(m:FavoriteEntry)=>'referenceKind' in m?m.ownedPath:m.absolutePath;
+  const sound=$derived(detail?.soundCount && !('missing' in detail && detail.missing) ? {id:'fav-asset:'+detail.id,updatedAt:detail.updatedAt}:undefined);
+  const disk=(m:FavoriteEntry)=>m.absolutePath;
   const dropGroup=$derived(over==='fav' ? undefined : over?.startsWith('g:') ? app.favoriteCollections.find(c=>c.id===over.slice(2)) : group);
   const labels=(id:string)=>app.favoriteCollections.filter(c=>c.modIds.includes(id)).map(c=>c.name);
-  const subtitle=(m:FavoriteEntry)=>'referenceKind' in m && m.referenceKind==='folder'?'素材文件夹':m.sizeMB.toFixed(1)+' MiB';
+  const subtitle=(m:FavoriteEntry)=>'missing' in m && m.missing?'原文件缺失':'referenceKind' in m && m.referenceKind==='folder'?'素材文件夹':m.sizeMB.toFixed(1)+' MiB';
   function open(id='') {folderId=id;q='';selected=[];detailId='';anchor='';}
   $effect(()=>{if(folderId && !group) open();});
   $effect(()=>{if(selected.some(id=>!rows.some(m=>m.id===id))) selected=selected.filter(id=>rows.some(m=>m.id===id));});
@@ -153,7 +153,7 @@
   async function testEntries(ids:string[]){
     const missing=ids.filter(id=>!app.favoriteMod(id));
     if(missing.length){
-      if(!await app.confirm('先导入 Mod 库，再实测',missing.map(id=>app.favoriteRefs[id]?.title??id).join('\n')+'\n从收藏副本导入到库。现有方案保持原样。','导入并打开实测'))return;
+      if(!await app.confirm('先导入 Mod 库，再实测',missing.map(id=>app.favoriteRefs[id]?.title??id).join('\n')+'\n从收藏原文件导入到库。现有方案保持原样。','导入并打开实测'))return;
       if(!await app.importFavoriteSources(missing))return;
     }
     const mods=ids.map(id=>app.favoriteMod(id));
@@ -172,14 +172,14 @@
     originalNotice=null;
     try{
       const plan=await api.previewRecycleFavorites([id]);
-      if(await app.confirm('将外部原件移到 Windows 回收站？','收藏卡片、收藏副本和方案都会保留。','回收原件',{
+      if(await app.confirm('将外部原件移到 Windows 回收站？','收藏记录和方案保留，原文件回收后该收藏将无法使用。','回收原件',{
         lists:[{title:'原件位置',rows:plan.map(row=>({k:row.folder?'文件夹':'文件',v:row.file}))}]})){
         await api.recycleFavoriteFiles([id],plan);
-        originalNotice={id,text:'外部原件已移到 Windows 回收站，收藏副本已保留。'};
+        originalNotice={id,text:'外部原件已移到 Windows 回收站，收藏记录已标记为失效。'};
       }
     }catch(e){
       if(e && typeof e==='object' && 'code' in e && e.code==='path_missing'){
-        originalNotice={id,text:'原位置找不到外部原件。收藏副本仍可使用，点「移到回收站」可收起这张卡片。'};
+        originalNotice={id,text:'原位置找不到文件，请重新定位或移除收藏记录。'};
       }else app.toast(errorText(e));
     }
   }
@@ -313,17 +313,17 @@
   </div>
   {#if detail}<aside class="info" aria-label="收藏详情">
     <div class="info-head"><span>收藏详情</span><button class="icon-btn" aria-label="关闭详情" onclick={()=>detailId=''}><X size={15}/></button></div>
-    <div class="preview"><ModThumb mod={detail} fit="contain"/></div><h2>{detail.title}</h2>
+    <div class="preview"><ModThumb mod={detail} fit="contain"/></div><h2>{detail.title}</h2>{#if 'missing' in detail && detail.missing}<p class="error" role="status">原文件已移动或删除，请重新收藏正确的文件。</p>{/if}
     <p>{detail.author||('referenceKind' in detail?'本地收藏':'Mod 库')} · {subtitle(detail)}</p>
     <div class="detail-actions">
-      <button class="btn primary" onclick={()=>applyIds=[detail!.id]}><ListChecks size={15}/>应用到方案…</button>
+      <button class="btn primary" disabled={'missing' in detail && !!detail.missing} onclick={()=>applyIds=[detail!.id]}><ListChecks size={15}/>应用到方案…</button>
       {#if sound}<button class="btn" onclick={()=>player.preview(sound!)}><Play size={14}/>{player.modId===sound.id?'停止试听':'试听声音'}</button>{/if}
     </div>
     {#if sound}<SoundList mod={sound}/>{/if}
     <span class="field-name">所在合集</span><button class="assign" onclick={e=>options(e,favoriteMenu([detail!.id],create),true)}><Folder size={14}/>{labels(detail.id).join('、')||'加入合集'}<ChevronRight size={13}/></button>
-    {#if disk(detail)}<span class="field-name">收藏副本</span><button class="btn ghost" onclick={()=>app.reveal(disk(detail!)!)}><FolderSearch size={14}/>在资源管理器中显示</button>{/if}
-    {#if detail.absolutePath}<span class="field-name">原位置</span><span class="path">{detail.absolutePath}</span>
-      {#if detail.id.startsWith('favorite-file:') && 'ownedPath' in detail && detail.ownedPath && !detail.library}
+    {#if detail.absolutePath}<span class="field-name">文件位置</span><span class="path">{detail.absolutePath}</span>
+      <button class="btn ghost" onclick={()=>app.reveal(detail!.absolutePath!)}><FolderSearch size={14}/>在资源管理器中显示</button>
+      {#if detail.id.startsWith('favorite-file:') && !detail.library && !detail.missing}
         <button class="btn ghost" onclick={()=>recycleOriginal(detail!.id)}>回收外部原件…</button>
         {#if originalNotice?.id===detail.id}<p role="status">{originalNotice.text}</p>{/if}
       {/if}{/if}
@@ -335,7 +335,7 @@
     <div class="album lift" class:settle={sorting.settle} aria-hidden="true" style:width="{sorting.w}px"
       style:transform="translate({sorting.x-sorting.dx}px, {sorting.y-sorting.dy}px)">{@render albumBody(lifted.c,lifted.members)}</div>
   {/if}
-  {#if dropping!==null}<FileDropCue favorite title={!desktop?'松开后粘贴本机路径':dropGroup?'收藏到「'+dropGroup.name+'」':'松开以收藏'} detail="VPK 和素材文件夹均保留独立副本"/>{/if}
+  {#if dropping!==null}<FileDropCue favorite title={!desktop?'松开后粘贴本机路径':dropGroup?'收藏到「'+dropGroup.name+'」':'松开以收藏'} detail="只记录原文件位置，不复制 VPK 或素材文件夹"/>{/if}
   {#key menu}{#if menu}<Menu items={menu.items} x={menu.x} y={menu.y} onclose={()=>menu=null}/>{/if}{/key}
   {#if sheet}<FavoriteCollectionDialog {...sheet} onclose={()=>sheet=null} onsaved={id=>{sheet=null;open(id);}}/>{/if}
   {#if applyIds}<FavoriteApplyDialog ids={applyIds} onclose={()=>applyIds=null}/>{/if}

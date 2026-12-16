@@ -46,19 +46,30 @@ impl Mods {
             "mod-workshop-ids" => {
                 let content = mod_files::directory(&root.join("left4dead2"), false, false)?;
                 let mut ids = HashSet::new();
-                let folder = content.join("addons/workshop");
-                if mod_files::present(&folder)? {
-                    mod_files::directory(&folder, false, false)?;
-                    for entry in fs::read_dir(folder)? {
-                        ctx.check()?;
-                        let entry = entry?;
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        if entry.file_type()?.is_file()
-                            && name.to_ascii_lowercase().ends_with(".vpk")
-                        {
-                            let id = &name[..name.len() - 4];
-                            if valid_workshop(id).is_ok() {
-                                ids.insert(id.to_owned());
+                for sub in ["", "workshop"] {
+                    let folder = content.join("addons").join(sub);
+                    if mod_files::present(&folder)? {
+                        mod_files::directory(&folder, false, true)?;
+                        for entry in fs::read_dir(folder)? {
+                            ctx.check()?;
+                            let entry = entry?;
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if entry.file_type()?.is_file()
+                                && name.to_ascii_lowercase().ends_with(".vpk")
+                            {
+                                let id = &name[..name.len() - 4];
+                                if valid_workshop(id).is_ok() {
+                                    ids.insert(id.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(sources) = p["sources"].as_object() {
+                    for (id, source) in sources {
+                        if let Some(wid) = source["workshopId"].as_str() {
+                            if valid_workshop(wid).is_ok() && self.resolve(root, id).is_ok() {
+                                ids.insert(wid.to_owned());
                             }
                         }
                     }
@@ -172,12 +183,12 @@ impl Mods {
             "mod-resolve" => {
                 Ok(json!({"file":self.resolve(root,p["id"].as_str().unwrap_or_default())?}))
             }
-            "mod-library-publish" => {
+            "mod-download-publish" => {
                 if confirmation["approved"] != true || confirmation["source"] != "user" {
                     return Err(Error::new("confirmation_required", "请确认此次 Mod 下载。"));
                 }
                 let guard = GameGuard::acquire_library(root, &p["lease"], ctx)?;
-                self.publish_library(&guard, p, ctx)
+                self.publish_download(&guard, p, ctx)
             }
             "mod-thumbnail-local" => {
                 self.thumbnail(Path::new(p["file"].as_str().unwrap_or_default()))
@@ -232,7 +243,7 @@ impl Mods {
             _ => Err(Error::new("unknown_command", command)),
         }
     }
-    fn publish_library(&mut self, guard: &GameGuard, p: &Value, ctx: &Context) -> Result<Value> {
+    fn publish_download(&mut self, guard: &GameGuard, p: &Value, ctx: &Context) -> Result<Value> {
         let id = p["item"]["id"]
             .as_str()
             .filter(|id| {
@@ -280,48 +291,25 @@ impl Mods {
         if p["stamp"] != mod_files::full_stamp(&stage.path.join("mod.vpk"))? {
             return Err(Error::new("file_changed", "下载文件已变化，请重新下载。"));
         }
-        let parent = mod_files::directory(&base.join("workshop"), true, false)?;
-        let target = parent.join(id);
-        if mod_files::present(&target)? {
-            mod_files::directory(&target, false, false)?;
-            if fs::read_dir(&target)?.next().is_some() {
-                return Err(Error::new(
-                    "already_in_library",
-                    "此工坊条目已在独立库或正在恢复，请刷新。",
-                ));
-            }
-            fs::remove_dir(&target)?;
-        }
-        storage::write_json(
-            &stage.path.join("item.json"),
-            &json!({"version":1,"id":format!("library:workshop:{id}"),"workshopId":id,
-            "title":p["item"]["title"],"author":p["item"]["author"],"downloadedAt":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
-            "workshopUrl":format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}")}),
-        )?;
-        for attempt in 0..=3 {
-            ctx.check()?;
-            match fs::rename(&stage.path, &target) {
-                Ok(()) => break,
-                Err(e)
-                    if cfg!(windows)
-                        && [Some(5), Some(32), Some(33)].contains(&e.raw_os_error())
-                        && attempt < 3 =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(100 * (attempt + 1)));
-                    if mod_files::present(&target)? {
-                        return Err(Error::new(
-                            "already_in_library",
-                            "目标工坊目录已出现，请刷新后检查。",
-                        ));
-                    }
-                }
-                Err(e) => return Err(e.into()),
+        let name = format!("{id}.vpk");
+        let source = stage.path.join(&name);
+        mod_files::link_or_copy(&stage.path.join("mod.vpk"), &source, ctx)?;
+        let mut result = self.import(guard, &source, false, "", ctx)?;
+        let image = stage.path.join("mod.jpg");
+        if mod_files::present(&image)? {
+            if let Err(e) = mod_files::copy_exclusive(
+                &image,
+                &guard.content.join("addons").join(format!("{id}.jpg")),
+                ctx,
+            ) {
+                result["warning"] = json!(format!("VPK 已导入，封面未保存：{e}"));
             }
         }
-        fs::remove_file(target.join(".matcha-task.json"))?;
-        Ok(
-            json!({"modId":format!("library:workshop:{id}"),"done":p["done"],"total":p["done"],"unit":"bytes"}),
-        )
+        result["modId"] = json!(name);
+        result["done"] = p["done"].clone();
+        result["total"] = p["done"].clone();
+        result["unit"] = json!("bytes");
+        Ok(result)
     }
     fn cached(&mut self, file: &Path) -> Result<Arc<Vpk>> {
         if let Some(vpk) = self.cache.get(file) {
@@ -429,8 +417,8 @@ impl Mods {
                     .map(|v| v.enabled);
                 let mut item = json!({"id":id,"file":if sub.is_empty(){name.clone()}else{format!("{sub}/{name}")},"absolutePath":file,
                     "storage":"addons","source":if sub.is_empty(){"local"}else{"workshop"},"enabled":enabled,"categoryId":"cat-none"});
-                if !sub.is_empty() && valid_workshop(name.trim_end_matches(".vpk")).is_ok() {
-                    item["workshopId"] = json!(name.trim_end_matches(".vpk"));
+                if valid_workshop(&name[..name.len() - 4]).is_ok() {
+                    item["workshopId"] = json!(&name[..name.len() - 4]);
                 }
                 self.fill_item(&file, &mut item, names, &mut paths, ctx);
                 items.push(item);

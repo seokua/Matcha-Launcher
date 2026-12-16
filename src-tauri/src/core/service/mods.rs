@@ -4,22 +4,13 @@ use std::{collections::HashSet, fs};
 
 impl Service {
     pub(super) fn favorite_path(&self, r: &Value) -> Result<PathBuf> {
-        uuid::Uuid::parse_str(text(r, "vaultKey"))
-            .map_err(|_| Error::new("favorite_source_missing", "收藏副本标识无效。"))?;
-        let name = text(r, "vaultName");
-        mod_files::safe_relative(name)?;
-        if name.contains(['/', '\\']) || !name.to_lowercase().ends_with(".vpk") {
-            return Err(Error::new("favorite_source_missing", "收藏文件名无效。"));
-        }
-        Ok(self
-            .data_dir
-            .join("favorite-files")
-            .join(text(r, "vaultKey"))
-            .join(name))
+        favorites::reference_path(&self.data_dir, r)
     }
     fn resolve(&self, settings: &Value, root: &str, id: &str, ctx: &Context) -> Result<PathBuf> {
+        let favorite = id.starts_with("fav-asset:");
         let id = id.strip_prefix("fav-asset:").unwrap_or(id);
-        if id.starts_with("favorite-file:") {
+        if id.starts_with("favorite-file:") || favorite && settings["favoriteRefs"][id].is_object()
+        {
             return self.favorite_path(&settings["favoriteRefs"][id]);
         }
         Ok(PathBuf::from(text(
@@ -93,6 +84,9 @@ impl Service {
         let id = text(&result, "id").to_owned();
         let mut next = settings.clone();
         next["modOrigins"].as_object_mut().map(|o| o.remove(&id));
+        next["modSources"][super::mod_rename::root_key(root)]
+            .as_object_mut()
+            .map(|o| o.remove(&id));
         if !text(p, "favoriteId").is_empty() {
             let mods = self.scan(settings, root, false, ctx)?;
             let version = array(&mods["mods"])
@@ -462,52 +456,69 @@ impl Service {
                 }
                 Ok(json!({"added":plan["added"],"lines":plan["lines"]}))
             }
-            "import-favorite-copy" => {
+            "import-favorite" => {
                 approved(confirmation)?;
                 self.require_root(settings, p)?;
                 let ref_entry = &settings["favoriteRefs"][text(p, "id")];
-                let file = self.favorite_path(ref_entry)?;
-                let inventory = self.scan(settings, &root, false, ctx)?;
-                let name = file
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase();
-                let candidates = array(&inventory["mods"])
-                    .into_iter()
-                    .filter(|m| m["id"] == ref_entry["library"]["modId"] || m["id"] == name)
-                    .collect::<Vec<_>>();
-                let mut chosen = None;
-                for m in &candidates {
-                    if m["error"].is_null()
-                        && favorites::call(
-                            "favorite-same-package",
-                            &json!({"source":file,"target":m["absolutePath"]}),
-                            ctx,
-                        )?["equal"]
-                            == true
-                    {
-                        chosen = Some(m.clone());
-                        break;
-                    }
-                }
-                let result = if let Some(m) = chosen {
-                    json!({"id":m["id"]})
+                let mut file = self.favorite_path(ref_entry)?;
+                let stage = if ref_entry["referenceKind"] == "folder" {
+                    let mut input =
+                        vpk_tasks::call("mod-folder-source", &json!({"file":file}), ctx)?;
+                    input["exportDir"] = json!(self.data_dir);
+                    input["taskId"] = json!(uuid::Uuid::new_v4().to_string());
+                    let stage = vpk_tasks::call("mod-pack-stage", &input, ctx)?;
+                    file = PathBuf::from(text(&stage, "file"));
+                    Some(stage)
                 } else {
-                    self.core.call_native("mod-import",json!({"gameRoot":root,"file":file,"favoritePrefix":if candidates.iter().any(|m|m["id"]==name){format!("matcha-fav-{}-",text(ref_entry,"vaultKey"))}else{String::new()}}),confirmation.clone(),ctx)?
+                    None
                 };
-                let mods = self.scan(settings, &root, false, ctx)?;
-                let m = array(&mods["mods"])
-                    .into_iter()
-                    .find(|m| m["id"] == result["id"])
-                    .ok_or_else(|| {
-                        Error::new("favorite_unavailable", "已导入文件，请重新扫描。")
-                    })?;
-                let mut next = settings.clone();
-                next["favoriteRefs"][text(p, "id")]["library"] =
-                    json!({"gameRoot":root,"modId":m["id"],"version":m["packageVersion"]});
-                self.save(settings, next, ctx)?;
-                Ok(json!({"id":m["id"]}))
+                let imported = (|| -> Result<Value> {
+                    let inventory = self.scan(settings, &root, false, ctx)?;
+                    let name = file
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase();
+                    let candidates = array(&inventory["mods"])
+                        .into_iter()
+                        .filter(|m| m["id"] == ref_entry["library"]["modId"] || m["id"] == name)
+                        .collect::<Vec<_>>();
+                    let mut chosen = None;
+                    for m in &candidates {
+                        if m["error"].is_null()
+                            && favorites::call(
+                                "favorite-same-package",
+                                &json!({"source":file,"target":m["absolutePath"]}),
+                                ctx,
+                            )?["equal"]
+                                == true
+                        {
+                            chosen = Some(m.clone());
+                            break;
+                        }
+                    }
+                    let result = if let Some(m) = chosen {
+                        json!({"id":m["id"]})
+                    } else {
+                        self.core.call_native("mod-import",json!({"gameRoot":root,"file":file,"favoritePrefix":if candidates.iter().any(|m|m["id"]==name){format!("matcha-fav-{}-",uuid::Uuid::new_v4())}else{String::new()}}),confirmation.clone(),ctx)?
+                    };
+                    let mods = self.scan(settings, &root, false, ctx)?;
+                    let m = array(&mods["mods"])
+                        .into_iter()
+                        .find(|m| m["id"] == result["id"])
+                        .ok_or_else(|| {
+                            Error::new("favorite_unavailable", "已导入文件，请重新扫描。")
+                        })?;
+                    let mut next = settings.clone();
+                    next["favoriteRefs"][text(p, "id")]["library"] =
+                        json!({"gameRoot":root,"modId":m["id"],"version":m["packageVersion"]});
+                    self.save(settings, next, ctx)?;
+                    Ok(json!({"id":m["id"]}))
+                })();
+                if let Some(stage) = stage {
+                    vpk_tasks::call("mod-task-clean", &stage, &Context::default())?;
+                }
+                imported
             }
             "preview-delete-mods" | "delete-mods" => {
                 self.require_root(settings, p)?;
@@ -562,7 +573,7 @@ impl Service {
                 } else {
                     array(&self.core.call_native(
                         "mod-workshop-ids",
-                        json!({"gameRoot":root}),
+                        json!({"gameRoot":root,"sources":settings["modSources"][super::mod_rename::root_key(&root)]}),
                         Value::Null,
                         ctx,
                     )?)
@@ -835,11 +846,6 @@ impl Service {
                     &json!({"settings":current,"ids":shelf,"op":"purge-complete"}),
                     ctx,
                 )?;
-                favorites::call(
-                    "favorite-clean",
-                    &json!({"dataDir":self.data_dir,"previous":current,"next":done["next"]}),
-                    ctx,
-                )?;
                 self.save(&current, done["next"].clone(), ctx)?;
                 let mut purged = array(&result["purged"]);
                 purged.extend(shelf);
@@ -870,26 +876,28 @@ impl Service {
                 ctx.check()?;
                 let settings = self.settings()?;
                 let root = text(&request, "gameRoot");
-                let old = self.core.call_native(
-                    "mod-library-entries",
-                    json!({"gameRoot":root}),
-                    Value::Null,
-                    ctx,
-                )?;
-                let fresh = !array(&old).iter().any(|m| m["workshopId"] == request["id"]);
+                let inventory = self.scan(&settings, root, false, ctx)?;
+                if array(&inventory["mods"])
+                    .iter()
+                    .any(|m| m["workshopId"] == request["id"])
+                {
+                    return Err(Error::new(
+                        "already_in_library",
+                        "此工坊条目已下载，请刷新 Mod 列表。",
+                    ));
+                }
                 let mut result = self.core.call_native(
-                    "mod-library-publish",
+                    "mod-download-publish",
                     staged.clone(),
                     json!({"approved":true,"source":"user"}),
                     ctx,
                 )?;
                 let mut next = settings.clone();
-                let id = format!("library:workshop:{}", text(&request, "id"));
+                let id = format!("{}.vpk", text(&request, "id"));
                 next["modMeta"][&id]["inbox"] = json!(true);
+                next["modSources"][super::mod_rename::root_key(root)][&id] = json!({"source":"workshop","workshopId":request["id"],"title":staged["item"]["title"],"author":staged["item"]["author"]});
                 self.save(&settings, next, ctx)?;
-                if fresh {
-                    self.enable_new(&self.settings()?, root, json!([id]), ctx)?;
-                }
+                self.enable_new(&self.settings()?, root, json!([id]), ctx)?;
                 result["modId"] = json!(id);
                 Ok(result)
             })();

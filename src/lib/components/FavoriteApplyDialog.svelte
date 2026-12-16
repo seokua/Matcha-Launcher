@@ -10,7 +10,7 @@
   const items=$derived(ids.map(id=>app.favoriteEntries.find(m=>m.id===id)));
   const names=$derived(items.map(m=>m?.title??'已移除的收藏').join('、'));
   const missing=$derived(ids.filter(id=>app.favoriteRefs[id] && !app.favoriteMod(id)));
-  const invalid=$derived(items.some((m,i)=>!m || (!missing.includes(ids[i]) && (!app.favoriteMod(ids[i]) || app.favoriteMod(ids[i])?.error || app.favoriteMod(ids[i])?.kind==='platform-package'))));
+  const invalid=$derived(items.some((m,i)=>!m || ('missing' in m && m.missing) || (!missing.includes(ids[i]) && (!app.favoriteMod(ids[i]) || app.favoriteMod(ids[i])?.error || app.favoriteMod(ids[i])?.kind==='platform-package'))));
   const modIds=$derived([...new Set(ids.map(id=>app.favoriteMod(id)?.id).filter((id):id is string=>!!id))]);
   const alternatives=$derived(new Set(ids.flatMap(id=>app.favoriteRefs[id]?.library?.alternatives??[]).filter(id=>!modIds.includes(id))));
   const options=$derived(app.profiles.map(p=>({p,other:!!p.modsGameRoot && p.modsGameRoot.toLowerCase()!==app.game.root.toLowerCase(),replace:p.modIds.filter(id=>alternatives.has(id)).length,count:modIds.filter(id=>!p.modIds.includes(id)).length})));
@@ -37,7 +37,7 @@
       </div>
     {#if missing.length}
       <h3>先导入 Mod 库 · {missing.length} 项</h3>
-      <p>使用收藏副本导入。同名的不同版本会单独保存，导入后即可选择方案。</p>
+      <p>从收藏引用的原文件导入。同名的不同版本会单独保存，导入后即可选择方案。</p>
       <ul>{#each missing as id (id)}<li>{app.favoriteRefs[id].title}</li>{/each}</ul>
     {:else}
       <h3>选择目标方案 <small>可多选</small></h3>

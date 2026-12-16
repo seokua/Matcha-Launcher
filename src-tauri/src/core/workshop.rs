@@ -1123,7 +1123,7 @@ fn resolved_groups(requested: &[String], items: &[Value]) -> Vec<Value> {
                 members.push(id.clone()); warnings.push(format!("条目 {id} 未完成读取，请补充解析。"));
             }
         }
-        warnings.extend(crate::mod_exports::part_gaps(&json!({"members":members.iter().filter_map(|id|by_id.get(id)).map(|item|json!({"title":item["title"],"selected":true})).collect::<Vec<_>>()})));
+        warnings.extend(part_gaps(&json!({"members":members.iter().filter_map(|id|by_id.get(id)).map(|item|json!({"title":item["title"],"selected":true})).collect::<Vec<_>>()})));
         warnings.sort(); warnings.dedup();
         let main=by_id.get(root);
         json!({"rootId":root,"title":main.map(|m|string(&m["title"])).unwrap_or(root.clone()),"kind":main.map(|m|string(&m["kind"])).unwrap_or("item".into()),"memberIds":members,"relationStatus":if warnings.is_empty(){"complete"}else{"unverified"},"warnings":warnings})
@@ -1535,6 +1535,42 @@ fn jpeg_thumbnail(bytes: &[u8], width: u32, height: u32) -> Option<String> {
         "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(output)
     ))
+}
+
+fn part_gaps(selection: &Value) -> Vec<String> {
+    let re = regex::Regex::new(r"(?i)part\s*[-_:]?\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})")
+        .expect("Part count");
+    let mut expected = 0;
+    let mut parts = std::collections::HashSet::new();
+    if let Some(members) = selection["members"].as_array() {
+        for member in members {
+            if let Some(c) = re.captures(member["title"].as_str().unwrap_or_default()) {
+                let count = c[2].parse::<u64>().unwrap_or(0);
+                if count <= 1000 {
+                    expected = expected.max(count);
+                }
+                if member["selected"] != false {
+                    parts.insert(c[1].parse::<u64>().unwrap_or(0));
+                }
+            } else if member["role"] == "part" && member["selected"] != false {
+                if let Some(n) = member["part"].as_u64() {
+                    parts.insert(n);
+                }
+            }
+        }
+    }
+    let missing: Vec<_> = (1..=expected)
+        .filter(|n| !parts.contains(n))
+        .map(|n| n.to_string())
+        .collect();
+    if missing.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "标题标注共 {expected} 个 Part，目前缺少 Part {}；请补充链接或核对实际发行文件。",
+            missing.join("、")
+        )]
+    }
 }
 
 #[cfg(test)]

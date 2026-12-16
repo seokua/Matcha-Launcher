@@ -3,7 +3,7 @@ mod friends;
 mod gamemaps;
 mod launch;
 mod libraries;
-mod mod_export;
+mod mod_rename;
 mod mods;
 mod network;
 mod plugins;
@@ -292,7 +292,33 @@ impl Service {
         ctx: &Context,
     ) -> Result<Value> {
         let key = root.replace('/', "\\").to_lowercase();
-        self.core.call_native("mod-scan",json!({"gameRoot":root,"names":settings["modNames"][&key],"conflicts":conflicts,"includeSharedFiles":true}),Value::Null,ctx)
+        let mut result = self.core.call_native("mod-scan",json!({"gameRoot":root,"names":settings["modNames"][&key],"conflicts":conflicts,"includeSharedFiles":true}),Value::Null,ctx)?;
+        for m in result["mods"].as_array_mut().into_iter().flatten() {
+            let source = &settings["modSources"][&key][text(m, "id")];
+            if source.is_object() {
+                for field in ["workshopId", "source"] {
+                    if !source[field].is_null() {
+                        m[field] = source[field].clone();
+                    }
+                }
+                let basename = Path::new(text(m, "file"))
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                if (m["sourceTitle"] == m["file"] || m["sourceTitle"] == basename.as_ref())
+                    && source["title"].is_string()
+                {
+                    m["sourceTitle"] = source["title"].clone();
+                    if settings["modNames"][&key][text(m, "id")].is_null() {
+                        m["title"] = source["title"].clone();
+                    }
+                }
+                if m["author"] == "" && source["author"].is_string() {
+                    m["author"] = source["author"].clone();
+                }
+            }
+        }
+        Ok(result)
     }
     pub fn dispatch(
         self: &Arc<Self>,
@@ -435,8 +461,8 @@ impl Service {
         settings: &Value,
         ctx: &Context,
     ) -> Result<Value> {
-        if command.starts_with("mod-export-") {
-            return self.mod_export_command(command, p, confirmation, settings, ctx);
+        if command.starts_with("mod-rename-") {
+            return self.mod_rename_command(command, p, confirmation, settings, ctx);
         }
         if let Some(result) = recycle::command(self, command, p, confirmation, settings, ctx) {
             return result;
@@ -618,9 +644,20 @@ impl Service {
         let servers = self.core.call("server-state", json!({}))?;
         let mut refs = object(&settings["favoriteRefs"]);
         for r in refs.values_mut() {
-            if !text(r, "vaultKey").is_empty() {
-                r["ownedPath"] = json!(self.favorite_path(r)?);
+            r["missing"] = json!(true);
+            if let Ok(file) = self.favorite_path(r) {
+                r["absolutePath"] = json!(file);
+                let available = if r["referenceKind"] == "folder" {
+                    file.is_dir()
+                } else {
+                    mod_files::regular(&file).is_ok()
+                };
+                r["missing"] = json!(!available);
+                if !available {
+                    r["hasThumbnail"] = json!(false);
+                }
             }
+            r.as_object_mut().map(|o| o.remove("ownedPath"));
         }
         let process = game_process(&root, array(&inspection["processes"]));
         let trash = self.trash(settings, &root, ctx)?;
@@ -718,9 +755,6 @@ impl Service {
         self.storage.layout()
     }
     pub(super) fn run_task(&self, task: &Value, ctx: &Context) -> Result<Value> {
-        if task["kind"] == "export" {
-            return self.mod_export_task(task, ctx);
-        }
         if task["kind"] == "plugin-update" {
             return self.updates.download(self, &task["request"], ctx);
         }

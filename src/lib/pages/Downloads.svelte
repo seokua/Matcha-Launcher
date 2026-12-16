@@ -33,10 +33,13 @@
   import { errorText } from '../api/bridge';
   import { reduceMotion } from '../motion';
   import ModThumb from '../components/ModThumb.svelte';
+  import ModRenameDialog from '../components/ModRenameDialog.svelte';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import type { ModTask } from '../types';
 
   let archive = $state<{ id: string; listing: BrowserArchive; selected: string[] } | null>(null);
   let working = $state('');
+  let renameId = $state<string | null>(null);
   const still = reduceMotion();
   const enter = { y: still ? 0 : 8, duration: still ? 0 : 240, easing: cubicOut };
   // 任务从「进行中」挪到「已结束」：同一行飞过去（crossfade），其余行顺势补位（flip）；新出现的行轻轻上浮，清除的行淡出
@@ -56,7 +59,7 @@
   const older = $derived(Math.max(0, downloads.historyCount - downloads.recent.length - downloads.webRecent.length));
 
   const PAGE = 50;
-  const SRC = [['all', '全部'], ['mod', 'Mod 下载'], ['web', '网页文件'], ['extract', '解包'], ['pack', '打包'], ['export', '地图导出']] as const;
+  const SRC = [['all', '全部'], ['mod', 'Mod 下载'], ['web', '网页文件'], ['extract', '解包'], ['pack', '打包']] as const;
   const RES = [['all', '全部结果'], ['done', '成功'], ['failed', '失败'], ['canceled', '已取消']] as const;
   let q = $state('');
   let src = $state<(typeof SRC)[number][0]>('all');
@@ -264,9 +267,7 @@
       {#if !done}<span class="track" class:indet={r === null && t.state !== 'queued' && t.state !== 'paused'} class:queued={t.state === 'queued'} class:paused={t.state === 'paused'} class:stall={!!rate?.stalled} class:verify={t.state === 'verifying'}><span class="fill" style:transform="scaleX({r ?? 0})"></span></span>{/if}
     </div>
     <span class="ops">
-      {#if t.state === 'done' && t.kind === 'export' && t.outputs?.length}
-        <button class="btn sm ghost" onclick={() => app.reveal(t.outputs![0])}><FolderOpen size={13}/>查看压缩包</button>
-      {:else if t.state === 'done' && t.kind === 'extract' && t.dir}
+      {#if t.state === 'done' && t.kind === 'extract' && t.dir}
         {@const dir = t.dir}
         <button class="btn sm ghost" onclick={() => app.reveal(dir)}><FolderOpen size={13} />打开文件夹</button>
       {:else if t.state === 'done' && t.kind === 'pack' && t.output}
@@ -276,6 +277,7 @@
         <button class="btn sm tonal" disabled={!app.game?.installed} title="Mod 已经删掉了，从创意工坊重新下载" onclick={() => void app.downloadWorkshop([wid])}><RotateCcw size={13} />重新下载</button>
       {:else if t.state === 'done' && (t.kind === 'download' || t.kind === 'pack') && t.modId && !gone && currentRoot}
         {@const id = t.modId}
+        {#if mod && mod.kind !== 'platform-package'}<button class="btn sm ghost" disabled={!!app.busy} onclick={() => renameId = id}><Pencil size={13} />命名</button>{/if}
         {#if mod && target}
           {#if target.modIds.includes(id)}<span class="inp" title={`已在「${target.name}」里`}><Check size={12} />已在方案</span>
           {:else}<button class="btn sm tonal" disabled={!!app.busy} title={`加入「${target.name}」`} onclick={() => addToProfile(id)}><Plus size={13} />加入方案</button>{/if}
@@ -679,3 +681,5 @@
     .track.stall .fill { animation: none; opacity: .4; }
   }
 </style>
+
+{#if renameId}<ModRenameDialog ids={[renameId]} gameRoot={app.game.root} onclose={() => renameId = null}/>{/if}

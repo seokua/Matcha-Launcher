@@ -285,55 +285,6 @@ fn running_connections_submit_only_a_validated_steam_url() {
 }
 
 #[test]
-fn selected_mod_export_preserves_all_local_settings_and_rejects_stale_inputs() {
-    let (dir, service, root) = fixture();
-    let file = root.join("left4dead2/addons/map.vpk");
-    crate::mod_exports::fixture_vpk(&file, b"unchanged map", false);
-    let original = fs::read(&file).unwrap();
-    let settings = service.settings().unwrap();
-    let request = json!({"ids":["map.vpk"],"name":"测试地图","mode":"distribution"});
-    let preview = call(&service, "mod-export-preview", request.clone()).unwrap();
-    assert_eq!(preview["files"].as_array().unwrap().len(), 1);
-    let target = dir.path().join("exports");
-    fs::create_dir(&target).unwrap();
-    let mut start = request.clone();
-    start["signature"] = preview["signature"].clone();
-    start["target"] = json!(root.join("left4dead2/addons"));
-    assert_eq!(
-        call(&service, "mod-export-start", start.clone())
-            .unwrap_err()
-            .code,
-        "unsafe_export_target"
-    );
-    start["target"] = json!(target);
-    let task = call(&service, "mod-export-start", start.clone()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let tasks = service.tasks.list().unwrap();
-        let current = tasks
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["taskId"] == task["taskId"])
-            .unwrap();
-        if current["state"] == "done" {
-            break;
-        }
-        assert_ne!(current["state"], "failed", "{current}");
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(service.settings().unwrap(), settings);
-    assert_eq!(fs::read(&file).unwrap(), original);
-    crate::mod_exports::fixture_vpk(&file, b"updated map", false);
-    assert_eq!(
-        call(&service, "mod-export-start", start).unwrap_err().code,
-        "file_changed"
-    );
-    service.close();
-}
-
-#[test]
 fn running_connection_requires_confirmation_and_does_not_launch_an_exited_game() {
     let (_dir, service, _) = fixture();
     assert_eq!(
@@ -1235,5 +1186,314 @@ fn recycle_preview_rejects_changed_sources_before_using_the_system_recycle_bin()
         "file_changed"
     );
     assert_eq!(fs::read(file).unwrap(), b"changed original");
+    s.close();
+}
+
+fn fixture_vpk(path: &Path, data: &[u8], external: bool) {
+    let mut tree = b"bin\0maps\0fixture\0".to_vec();
+    tree.extend(crc32fast::hash(data).to_le_bytes());
+    tree.extend(0u16.to_le_bytes());
+    tree.extend(if external { 0u16 } else { 0x7fffu16 }.to_le_bytes());
+    tree.extend(0u32.to_le_bytes());
+    tree.extend((data.len() as u32).to_le_bytes());
+    tree.extend(0xffffu16.to_le_bytes());
+    tree.extend([0, 0, 0]);
+    let mut vpk = Vec::new();
+    vpk.extend(0x55aa1234u32.to_le_bytes());
+    vpk.extend(1u32.to_le_bytes());
+    vpk.extend((tree.len() as u32).to_le_bytes());
+    vpk.extend(tree);
+    if external {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        fs::write(
+            path.with_file_name(format!("{}_000.vpk", &name[..name.len() - 8])),
+            data,
+        )
+        .unwrap();
+    } else {
+        vpk.extend(data);
+    }
+    fs::write(path, vpk).unwrap();
+}
+
+#[test]
+fn vpk_rename_updates_profiles_metadata_covers_and_workshop_identity() {
+    let (_dir, s, root) = fixture();
+    let addons = root.join("left4dead2/addons");
+    fixture_vpk(&addons.join("123.vpk"), b"original payload", false);
+    let original = fs::read(addons.join("123.vpk")).unwrap();
+    fs::write(addons.join("123.jpg"), b"cover").unwrap();
+    crate::addonlist::write(
+        &root.join("left4dead2"),
+        &[("123.vpk".into(), true)],
+        &[],
+        &Context::default(),
+    )
+    .unwrap();
+    let mut settings = s.settings().unwrap();
+    settings["profiles"][0]["modIds"] = json!(["123.vpk"]);
+    settings["profiles"][0]["modsInitialized"] = json!(true);
+    settings["assignments"]["123.vpk"] = json!("campaigns");
+    settings["modMeta"]["123.vpk"] = json!({"favorite":true,"inbox":true});
+    settings["modOrigins"]["123.vpk"] = json!({"pageUrl":"https://example.com"});
+    settings["modSources"][mod_rename::root_key(root.to_str().unwrap())]["123.vpk"] =
+        json!({"source":"workshop","workshopId":"123","title":"Campaign: 中文?"});
+    settings["favoriteCollections"] = json!([{"id":"f","modIds":["123.vpk"]}]);
+    let previous = s.settings().unwrap();
+    s.save(&previous, settings, &Context::default()).unwrap();
+    let mut request = json!({"ids":["123.vpk"],"automatic":true});
+    let plan = call(&s, "mod-rename-preview", request.clone()).unwrap();
+    assert_eq!(plan["changes"][0]["newName"], "Campaign 中文.vpk");
+    request["signature"] = plan["signature"].clone();
+    let reply = call(&s, "mod-rename-apply", request).unwrap();
+    assert_eq!(reply["count"], 1);
+    assert!(!addons.join("123.vpk").exists());
+    assert_eq!(
+        fs::read(addons.join("Campaign 中文.vpk")).unwrap(),
+        original
+    );
+    assert_eq!(
+        fs::read(addons.join("Campaign 中文.jpg")).unwrap(),
+        b"cover"
+    );
+    let settings = s.settings().unwrap();
+    let id = "campaign 中文.vpk";
+    assert_eq!(settings["profiles"][0]["modIds"], json!([id]));
+    assert_eq!(settings["favoriteCollections"][0]["modIds"], json!([id]));
+    assert_eq!(settings["assignments"][id], "campaigns");
+    assert_eq!(settings["modMeta"][id]["favorite"], true);
+    assert_eq!(settings["modOrigins"][id]["pageUrl"], "https://example.com");
+    let list = crate::addonlist::Document::read(&root.join("left4dead2/addonlist.txt")).unwrap();
+    assert!(list.values[id].enabled);
+    assert!(!list.values.contains_key("123.vpk"));
+    let mods = s
+        .scan(
+            &settings,
+            root.to_str().unwrap(),
+            false,
+            &Context::default(),
+        )
+        .unwrap();
+    assert_eq!(mods["mods"][0]["workshopId"], "123");
+    let known=s.core.call_native("mod-workshop-ids",json!({"gameRoot":root,"sources":settings["modSources"][mod_rename::root_key(root.to_str().unwrap())]}),Value::Null,&Context::default()).unwrap();
+    assert_eq!(known, json!(["123"]));
+    s.close();
+}
+
+#[test]
+fn vpk_rename_preserves_volumes_and_rejects_collisions_and_stale_previews() {
+    let (_dir, s, root) = fixture();
+    let addons = root.join("left4dead2/addons");
+    fixture_vpk(&addons.join("old_dir.vpk"), b"external data", true);
+    fs::write(addons.join("occupied.vpk"), b"keep existing").unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "mod-rename-preview",
+            json!({"ids":["old_dir.vpk"],"name":"occupied","automatic":false})
+        )
+        .unwrap()["changes"][0]["newName"],
+        "occupied_dir.vpk"
+    );
+    fs::write(addons.join("occupied_dir.vpk"), b"keep index").unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "mod-rename-preview",
+            json!({"ids":["old_dir.vpk"],"name":"occupied","automatic":false})
+        )
+        .unwrap_err()
+        .code,
+        "file_exists"
+    );
+    let mut request = json!({"ids":["old_dir.vpk"],"name":"新地图","automatic":false});
+    let plan = call(&s, "mod-rename-preview", request.clone()).unwrap();
+    request["signature"] = plan["signature"].clone();
+    fixture_vpk(&addons.join("old_dir.vpk"), b"changed volume", true);
+    assert_eq!(
+        call(&s, "mod-rename-apply", request.clone())
+            .unwrap_err()
+            .code,
+        "file_changed"
+    );
+    let plan = call(&s, "mod-rename-preview", request.clone()).unwrap();
+    request["signature"] = plan["signature"].clone();
+    call(&s, "mod-rename-apply", request).unwrap();
+    assert_eq!(
+        fs::read(addons.join("新地图_000.vpk")).unwrap(),
+        b"changed volume"
+    );
+    assert!(!addons.join("old_dir.vpk").exists());
+    assert!(!addons.join("old_000.vpk").exists());
+    Vpk::open(&addons.join("新地图_dir.vpk"))
+        .unwrap()
+        .entry("maps/fixture.bin")
+        .unwrap()
+        .read(1024)
+        .unwrap();
+    assert_eq!(
+        fs::read(addons.join("occupied_dir.vpk")).unwrap(),
+        b"keep index"
+    );
+    s.close();
+}
+
+#[test]
+fn vpk_rename_restores_files_and_addonlist_if_settings_cannot_be_saved() {
+    let (_dir, s, root) = fixture();
+    let addons = root.join("left4dead2/addons");
+    fixture_vpk(&addons.join("original.vpk"), b"rollback fixture", false);
+    let before = s.settings().unwrap();
+    let request = json!({"ids":["original.vpk"],"automatic":false,"name":"new"});
+    let plan = call(&s, "mod-rename-preview", request.clone()).unwrap();
+    // Preserve settings and make their atomic replacement fail after files move.
+    let settings_file = s.data_dir.join("settings.json");
+    fs::rename(&settings_file, s.data_dir.join("settings.backup.json")).unwrap();
+    fs::create_dir(&settings_file).unwrap();
+    let mut request = request;
+    request["signature"] = plan["signature"].clone();
+    assert!(call(&s, "mod-rename-apply", request).is_err());
+    assert!(addons.join("original.vpk").exists());
+    assert!(!addons.join("new.vpk").exists());
+    assert_eq!(s.settings().unwrap(), before);
+    assert!(!root.join("left4dead2/addonlist.txt").exists());
+    s.close();
+}
+
+#[test]
+fn workshop_download_publishes_into_addons_and_keeps_existing_files() {
+    let (_dir, s, root) = fixture();
+    let base = crate::mod_files::game_folder(&root.join("left4dead2"), "library");
+    fs::create_dir(&base).unwrap();
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let stage = crate::vpk_tasks::Stage::create(&base, &task_id, "download").unwrap();
+    fixture_vpk(&stage.path.join("mod.vpk"), b"download payload", false);
+    let p = json!({"gameRoot":root,"stage":stage.path,"taskId":task_id,"stamp":crate::mod_files::full_stamp(&stage.path.join("mod.vpk")).unwrap(),"item":{"id":"456","title":"Downloaded campaign","author":"author"},"done":10});
+    let confirmation = json!({"approved":true,"source":"user"});
+    let reply = s
+        .core
+        .call_native(
+            "mod-download-publish",
+            p.clone(),
+            confirmation.clone(),
+            &Context::default(),
+        )
+        .unwrap();
+    assert_eq!(reply["modId"], "456.vpk");
+    assert!(root.join("left4dead2/addons/456.vpk").is_file());
+    assert!(!base.join("workshop/456/mod.vpk").exists());
+    assert_eq!(
+        s.core
+            .call_native("mod-download-publish", p, confirmation, &Context::default())
+            .unwrap_err()
+            .code,
+        "already_in_library"
+    );
+    stage.clean().unwrap();
+    s.close();
+}
+
+#[test]
+fn one_click_naming_disambiguates_titles_and_converts_existing_library_entries() {
+    let (_dir, s, root) = fixture();
+    let content = root.join("left4dead2");
+    let folder = content.join(".matcha-library/workshop/789");
+    fs::create_dir_all(&folder).unwrap();
+    fixture_vpk(&folder.join("mod.vpk"), b"old download", false);
+    let deployment = content.join("addons/matcha_ws_789.vpk");
+    fs::hard_link(folder.join("mod.vpk"), &deployment).unwrap();
+    storage::write_json(&folder.join("item.json"),&json!({"version":1,"id":"library:workshop:789","workshopId":"789","title":"Campaign","author":"Author","deployment":{"file":"matcha_ws_789.vpk","stamp":crate::mod_files::Identity::read(&deployment).unwrap().stamp()}})).unwrap();
+    fixture_vpk(&content.join("addons/other.vpk"), b"other payload", false);
+    let previous = s.settings().unwrap();
+    let mut next = previous.clone();
+    next["modSources"][mod_rename::root_key(root.to_str().unwrap())]["other.vpk"] =
+        json!({"source":"workshop","workshopId":"790","title":"Campaign"});
+    s.save(&previous, next, &Context::default()).unwrap();
+    let mut request = json!({"ids":["library:workshop:789","other.vpk"],"automatic":true});
+    let plan = call(&s, "mod-rename-preview", request.clone()).unwrap();
+    assert_eq!(plan["changes"][0]["newName"], "Campaign.vpk");
+    assert_eq!(plan["changes"][1]["newName"], "Campaign (2).vpk");
+    request["signature"] = plan["signature"].clone();
+    assert_eq!(call(&s, "mod-rename-apply", request).unwrap()["count"], 2);
+    assert!(!folder.join("mod.vpk").exists());
+    assert!(!folder.join("item.json").exists());
+    assert!(!deployment.exists());
+    assert!(content.join("addons/Campaign.vpk").is_file());
+    assert!(content.join("addons/Campaign (2).vpk").is_file());
+    let mods = s
+        .scan(
+            &s.settings().unwrap(),
+            root.to_str().unwrap(),
+            false,
+            &Context::default(),
+        )
+        .unwrap();
+    assert!(mods["mods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["storage"] == "addons"));
+    s.close();
+}
+
+#[test]
+fn favorites_reference_original_files_and_folders_without_creating_copies() {
+    let (dir, s, root) = fixture();
+    let file = dir.path().join("reference.vpk");
+    fixture_vpk(&file, b"first version", false);
+    let folder = dir.path().join("materials");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("original.vmt"), b"original material").unwrap();
+    let result = call(&s, "bookmark-files", json!({"paths":[file,folder]})).unwrap();
+    assert_eq!(result["count"], 2);
+    assert!(!s.data_dir.join("favorite-files").exists());
+    let settings = s.settings().unwrap();
+    let refs = settings["favoriteRefs"].as_object().unwrap();
+    let vpk = refs.values().find(|r| r["referenceKind"] == "vpk").unwrap();
+    let id = vpk["id"].as_str().unwrap();
+    assert_eq!(s.favorite_path(vpk).unwrap(), file);
+    assert!(vpk["vaultKey"].is_null());
+    fixture_vpk(&file, b"second version", false);
+    assert_eq!(
+        Vpk::open(&s.favorite_path(vpk).unwrap())
+            .unwrap()
+            .entry("maps/fixture.bin")
+            .unwrap()
+            .read(1024)
+            .unwrap(),
+        b"second version"
+    );
+    let removed = call(&s, "trash-favorites", json!({"ids":[id]})).unwrap();
+    assert_eq!(removed["trashed"][0]["files"], json!([]));
+    assert!(file.is_file());
+    assert_eq!(
+        fs::read(folder.join("original.vmt")).unwrap(),
+        b"original material"
+    );
+    let trash_id = removed["trashed"][0]["trashId"].clone();
+    call(&s, "restore-mods", json!({"trashIds":[trash_id]})).unwrap();
+    assert_eq!(
+        s.favorite_path(&s.settings().unwrap()["favoriteRefs"][id])
+            .unwrap(),
+        file
+    );
+    fs::remove_file(&file).unwrap();
+    assert!(call(
+        &s,
+        "edit-favorite-collection",
+        json!({"action":"create","name":"missing sources"})
+    )
+    .is_ok());
+    assert!(s.settings().unwrap()["favoriteRefs"][id].is_object());
+    let folder_ref = refs
+        .values()
+        .find(|r| r["referenceKind"] == "folder")
+        .unwrap();
+    let import = call(&s, "import-favorite", json!({"id":folder_ref["id"]})).unwrap();
+    assert!(root
+        .join("left4dead2/addons")
+        .join(import["id"].as_str().unwrap())
+        .is_file());
+    assert!(!s.data_dir.join("favorite-files").exists());
     s.close();
 }

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createFixture, peFixture, vpkFixture, addonInfo, zipFixture } from './fixtures.mjs';
 import { verifyServerControls } from './servers.mjs';
 import { verifyWelcome, verifyL4nToggle } from './welcome.mjs';
-import { verifyMapExport } from './map-export.mjs';
+import { verifyVpkRename } from './vpk-rename.mjs';
 import { verifyGameWindow } from './game-window.mjs';
 
 const project=fileURLToPath(new URL('../../',import.meta.url));
@@ -20,7 +20,7 @@ const revealOnly=process.argv.includes('--reveal');
 const workshopDownload=process.argv.includes('--workshop-download');
 const serverConnect=process.argv.includes('--server-connect');
 const welcomeOnly=process.argv.includes('--welcome');
-const mapExportOnly=process.argv.includes('--map-export');
+const vpkRenameOnly=process.argv.includes('--vpk-rename');
 const gameWindowOnly=process.argv.includes('--game-window');
 assert.ok(process.versions.bun,'Run this check with Bun');
 const base=await fs.mkdtemp(path.join(os.tmpdir(),'matcha-desktop-smoke-'));
@@ -78,7 +78,7 @@ try {
   assert.ok(ready,'Vite did not start');
   const binary=path.resolve(project,process.env.CARGO_TARGET_DIR??'src-tauri/target','debug','matcha.exe');
   app=spawn(binary,['--tray'],{cwd:project,windowsHide:true,stdio:['ignore','ignore','pipe'],
-    env:{...process.env,BEACON_DATA_DIR:data,...(mapExportOnly?{BEACON_TEST_CLIPBOARD_TEXT:'https://steamcommunity.com/sharedfiles/filedetails/?id=121121759'}:{}),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:debugArguments}});
+    env:{...process.env,BEACON_DATA_DIR:data,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:debugArguments}});
   app.stderr.on('data',chunk=>{appErrors+=chunk;});
   console.log('Waiting for Tauri fixture');
   let target;
@@ -116,9 +116,9 @@ try {
   if(gameWindowOnly) {
     console.log('Checking game exit, window restore and stop controls');
     await verifyGameWindow(evaluate, game.gameRoot);
-  } else if(mapExportOnly) {
-    console.log('Checking selected Mod export, server trim and clipboard paste');
-    await verifyMapExport({ipc,evaluate,base,gameRoot:game.gameRoot});
+  } else if(vpkRenameOnly) {
+    console.log('Checking VPK file naming and batch title naming');
+    await verifyVpkRename({ipc,evaluate,base,gameRoot:game.gameRoot});
   } else if(welcomeOnly) {
     console.log('Checking welcome setup, summary, reopen and update failure messages');
     await verifyWelcome(evaluate,game.gameRoot,async name=>{
@@ -265,7 +265,7 @@ try {
   if(serverConnect) console.log(JSON.stringify({homepageConnection:true,serverListConnection:true,friendConnection:true,copyFallback:true,gameStatePreserved:true,gracefulExit:true}));
   if(welcomeOnly) console.log(JSON.stringify({welcomeIntro:true,gameEnvironment:true,appearance:true,summary:true,reopen:true,skip:true,updateFailureMessage:true,l4nToggle:true,nextLaunchCount:true,gracefulExit:true}));
   if(gameWindowOnly) console.log(JSON.stringify({gameStop:true,windowRestore:true,closeToTray:true,hiddenAfterGameExit:true,repeatedClose:true,gracefulExit:true}));
-  if(!serverConnect&&!welcomeOnly&&!mapExportOnly&&!gameWindowOnly) {
+  if(!serverConnect&&!welcomeOnly&&!vpkRenameOnly&&!gameWindowOnly) {
   console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
   }
 } catch (error) {

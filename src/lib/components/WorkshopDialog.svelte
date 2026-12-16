@@ -88,7 +88,7 @@
     phase = 'sending';
     try {
       const n = await app.downloadWorkshop(toDownload.map(i => i.id));
-      if (n) { app.toast(`已加入 ${n} 个文件，下载后在 Mod 页多选打包导出`); onclose(); }
+      if (n) { app.toast(`已加入 ${n} 个文件，下载后在 Mod 页管理和一键命名`); onclose(); }
       else phase = 'list';
     } catch (e) { error = errorText(e); phase = 'list'; }
   }
@@ -168,7 +168,7 @@
         {#if phase === 'resolving'}<LoaderCircle size={14} class="spin" />正在读取…{:else}{ids.length ? '读取 ' + Math.min(ids.length, 100) + ' 项' : '读取链接'}{/if}
       </button>
     {:else}
-      <span class="note">下载后在 Mod 页选中一个或多个文件，命名打包导出</span>
+      <span class="note">下载后在 Mod 页管理，可按 Mod 标题一键命名</span>
       <button class="btn ghost" type="button" disabled={phase === 'sending'} onclick={onclose}>取消</button>
       <button class="btn primary" type="button" disabled={!toDownload.length || phase === 'sending'} onclick={download}>
         {#if phase === 'sending'}<LoaderCircle size={14} class="spin" />{/if}下载 {toDownload.length} 项 · {mib(pickedSize)}

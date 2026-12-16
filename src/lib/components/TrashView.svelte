@@ -84,7 +84,7 @@
           <input type="checkbox" checked={selected.includes(t.trashId)} onchange={() => toggle(t.trashId)} aria-label={`选择 ${t.title}`} />
           <div class="mini" aria-hidden="true"><ModThumb mod={trashThumb(t)} /></div>
           <div class="nm cell">
-            <span class="t"><strong title={t.title}>{t.title}</strong>{#if t.favorite?.recordOnly}<span class="tag" title="原文件已缺失，还原后可重新定位">仅记录</span>{/if}{#if tag}<span class="tag">{tag}</span>{/if}</span>
+            <span class="t"><strong title={t.title}>{t.title}</strong>{#if t.favorite?.recordOnly}<span class="tag" title="仅保存收藏记录，原文件保留">仅记录</span>{/if}{#if tag}<span class="tag">{tag}</span>{/if}</span>
             <span class="mono f" title={t.files.map((f) => f.file).join('\n')}>{t.file}{t.files.length > 1 ? `  +${t.files.length - 1}` : ''}</span>
           </div>
           <div class="cell origin"><span title={where(t)}>{where(t)}</span>{#if profiles(t)}<small title={profiles(t)}>{profiles(t)}</small>{/if}</div>

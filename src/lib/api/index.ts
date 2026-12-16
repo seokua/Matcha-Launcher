@@ -1,7 +1,7 @@
 import { call } from './bridge';
 import type { FavoriteCollection, FavoriteEdit, FavoriteReference } from '../types';
 import type { ConflictReviewSummary } from '../types';
-import type { LaunchConfiguration, LaunchMode, ModCreator, ModTask, ModSound, TrashEntry, WorkshopItem, WorkshopGroup, WorkshopQuery, WorkshopPage, ModExportPreview, NativeLibrariesState, NativeLibraryPlan, NativeLibraryDownloadPlan, DllScreening, L4nPluginsState, L4nPluginPlan, PluginOverlayFields, IntakeResult, IntakeDetails, IntakeImportPlan } from '../types';
+import type { LaunchConfiguration, LaunchMode, ModCreator, ModTask, ModSound, TrashEntry, WorkshopItem, WorkshopGroup, WorkshopQuery, WorkshopPage, ModRenamePreview, NativeLibrariesState, NativeLibraryPlan, NativeLibraryDownloadPlan, DllScreening, L4nPluginsState, L4nPluginPlan, PluginOverlayFields, IntakeResult, IntakeDetails, IntakeImportPlan } from '../types';
 import type { Category, Conflict, DxvkRuntime, GameInfo, Mod, ModMeta, PlatformPlugin, PlatformRuntime, Profile, Server, ServerLayout, SteamProfile } from '../types';
 
 export interface BrowserArchive { items: { name: string; size: number }[] }
@@ -42,9 +42,8 @@ export interface Snapshot {
   serverLayout?: ServerLayout;
 }
 export const api = {
-  modExportPreview: (ids: string[], name: string, mode: 'distribution' | 'server', gameRoot: string) => call<ModExportPreview>('mod-export-preview', { ids, name, mode, gameRoot }),
-  modExportStart: (preview: ModExportPreview, target: string, acknowledge: boolean) =>
-    call<{ taskId: string }>('mod-export-start', { ids: preview.selection.ids, name: preview.selection.title, mode: preview.selection.mode, gameRoot: preview.selection.gameRoot, signature: preview.signature, target, acknowledge }, true),
+  previewModRename: (ids: string[], gameRoot: string, automatic = true, name = '') => call<ModRenamePreview>('mod-rename-preview', { ids, gameRoot, automatic, name }),
+  applyModRename: (plan: ModRenamePreview) => call<{ count: number; changes: { id: string; newId: string }[] }>('mod-rename-apply', { ids: plan.changes.map(c => c.id), gameRoot: plan.gameRoot, automatic: plan.automatic, name: plan.name, signature: plan.signature }, true),
   dllSourceFetch: (url: string, type: 'github' | 'workshop') => call<{ sourceId: string; title: string; assets: { id: string; name: string; size: number | null }[] }>('dll-source-fetch', { url, type }),
   dllSourcePreview: (sourceId: string, assetId: string) => call<{planId:string; target:string; asset:{name:string;size:number|null}}>('dll-source-download-preview', {sourceId, assetId}),
   dllSourceDownload: (planId: string) => call<{ file: string; intake?: IntakeResult }>('dll-source-download', {planId}, true),
@@ -112,7 +111,7 @@ export const api = {
   bookmarkFiles:(paths:string[],collectionId?:string,expected?:unknown)=>call<{ids:string[];count:number;skipped:string[]}>('bookmark-files',{paths,collectionId,expected},true),
   removeFavorites:(ids:string[])=>call<{count:number}>('remove-favorites',{ids}),
   trashFavorites:(ids:string[])=>call<{count:number;trashed:TrashEntry[]}>('trash-favorites',{ids}),
-  importFavorite:(id:string,gameRoot:string)=>call<{id:string}>('import-favorite-copy',{id,gameRoot},true),
+  importFavorite:(id:string,gameRoot:string)=>call<{id:string}>('import-favorite',{id,gameRoot},true),
   favoriteToProfiles: (favoriteIds:string[],profileIds:string[],gameRoot:string) => call<{added:number;lines:string[]}>('favorite-to-profiles',{favoriteIds,profileIds,gameRoot},true),
   /** 只读：删除确认框用。预览里的 trashId 不是最终值 */
   previewDeleteMods: (ids: string[]) => call<{ mods: TrashEntry[]; sizeBytes: number }>('preview-delete-mods', { ids }),

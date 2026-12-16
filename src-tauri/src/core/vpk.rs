@@ -111,9 +111,11 @@ pub struct Entry {
     preload: Vec<u8>,
 }
 impl Entry {
-    pub(super) fn raw_names(&self) -> (&[u8], &[u8], &[u8]) {
+    #[cfg(test)]
+    fn raw_names(&self) -> (&[u8], &[u8], &[u8]) {
         (&self.raw_names[0], &self.raw_names[1], &self.raw_names[2])
     }
+
     pub fn copy_to(
         &self,
         output: &mut impl Write,
