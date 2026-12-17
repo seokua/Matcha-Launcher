@@ -3,6 +3,14 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 #[derive(Default)]
 pub(super) struct Friends {
     rows: Mutex<BTreeMap<String, Value>>,
+    #[cfg(windows)]
+    libraries: Mutex<Option<SteamLibraries>>,
+}
+#[cfg(windows)]
+struct SteamLibraries {
+    // Drop the API wrappers before the client they call into.
+    api: libloading::os::windows::Library,
+    client: libloading::os::windows::Library,
 }
 fn public(ip: Ipv4Addr) -> bool {
     let n = u32::from(ip);
@@ -159,15 +167,30 @@ fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
         query: u16,
         lobby: u64,
     }
-    let client_path = client_path(crate::steam::roots(None))?;
-    let api = s.resource("assets/runtime/steam/steam_api64.dll")?;
-    mod_files::regular(&api)?;
-    mod_files::regular(&client_path)?;
+    // Steam pipe creation and teardown are not thread safe, including DLL shutdown.
+    let mut libraries = s
+        .friends
+        .libraries
+        .lock()
+        .map_err(|_| Error::new("steam_friends_unavailable", "Steam 好友接口需要重启。"))?;
+    ctx.check()?;
     unsafe {
-        let client = libloading::os::windows::Library::load_with_flags(client_path, 0x100 | 0x800)
-            .map_err(|e| Error::new("steam_friends_unavailable", e.to_string()))?;
-        let api = libloading::os::windows::Library::load_with_flags(api, 0x100 | 0x800)
-            .map_err(|e| Error::new("steam_friends_unavailable", e.to_string()))?;
+        if libraries.is_none() {
+            let client_path = client_path(crate::steam::roots(None))?;
+            let api = s.resource("assets/runtime/steam/steam_api64.dll")?;
+            mod_files::regular(&api)?;
+            mod_files::regular(&client_path)?;
+            let client =
+                libloading::os::windows::Library::load_with_flags(client_path, 0x100 | 0x800)
+                    .map_err(|e| Error::new("steam_friends_unavailable", e.to_string()))?;
+            let api = libloading::os::windows::Library::load_with_flags(api, 0x100 | 0x800)
+                .map_err(|e| Error::new("steam_friends_unavailable", e.to_string()))?;
+            // Keep the DLLs loaded: repeated unloading leaks Steam's internal resources.
+            *libraries = Some(SteamLibraries { api, client });
+        }
+        let libraries = libraries.as_ref().expect("Steam libraries");
+        let client = &libraries.client;
+        let api = &libraries.api;
         macro_rules! fun {
             ($name:literal,$ty:ty) => {
                 *api.get::<$ty>(concat!($name, "\0").as_bytes())
@@ -201,17 +224,17 @@ fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
             "SteamAPI_ISteamClient_BReleaseSteamPipe",
             unsafe extern "C" fn(Ptr, i32) -> bool
         );
-        let pipe = create(object);
-        if pipe == 0 {
-            return Err(Error::new("steam_offline", "请打开并登录 Steam。"));
-        }
-        let user = connect(object, pipe);
+        let shutdown = fun!(
+            "SteamAPI_ISteamClient_BShutdownIfAllPipesClosed",
+            unsafe extern "C" fn(Ptr) -> bool
+        );
         struct Session {
             object: Ptr,
             pipe: i32,
             user: i32,
             release_user: unsafe extern "C" fn(Ptr, i32, i32),
             release_pipe: unsafe extern "C" fn(Ptr, i32) -> bool,
+            shutdown: unsafe extern "C" fn(Ptr) -> bool,
         }
         impl Drop for Session {
             fn drop(&mut self) {
@@ -219,17 +242,29 @@ fn presence(s: &Service, ctx: &Context) -> Result<Vec<Value>> {
                     if self.user != 0 {
                         (self.release_user)(self.object, self.pipe, self.user);
                     }
-                    (self.release_pipe)(self.object, self.pipe);
+                    if self.pipe != 0 {
+                        (self.release_pipe)(self.object, self.pipe);
+                    }
+                    // Pipe release alone leaves internal resources alive; both DLLs must
+                    // remain loaded until this global cleanup finishes.
+                    (self.shutdown)(self.object);
                 }
             }
         }
-        let _session = Session {
+        let mut session = Session {
             object,
-            pipe,
-            user,
+            pipe: create(object),
+            user: 0,
             release_user,
             release_pipe,
+            shutdown,
         };
+        let pipe = session.pipe;
+        if pipe == 0 {
+            return Err(Error::new("steam_offline", "请打开并登录 Steam。"));
+        }
+        let user = connect(object, pipe);
+        session.user = user;
         if user == 0 {
             return Err(Error::new("steam_offline", "请打开并登录 Steam。"));
         }

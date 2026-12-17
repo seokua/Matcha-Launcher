@@ -1,11 +1,8 @@
-# Matcha 0.1.14
+# Matcha 0.1.15
 
-- 同一张地图的多个下载 VPK 自动归为地图合集，在图标和列表视图中显示一张卡片，汇总文件数量、大小和启用状态。
-- 支持查看每个 VPK、调整合集名称和成员，以及多选本地文件创建合集；手动调整后保留选择，解散合集保留文件和方案成员。
-- 合集可整体启停，停用时保留其他地图仍需使用的共享文件；缺失或无法解析的成员会阻止整体启用。
-- 重命名 VPK 时同步更新合集成员，重新下载时识别同一工坊条目的文件。合集只记录文件关系，不复制、打包或合并 VPK。
-- 修正合集列表右键菜单、键盘选择及 GameMaps 缺失成员记录，清理重复扫描、校验和成员追加逻辑。
+- 修复首页自动刷新 Steam 好友时，内存和系统句柄持续增长的问题。
+- 改善多个入口同时读取好友时的稳定性。
 
-运行 `Matcha_0.1.14_x64-setup.exe` 安装后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
+运行 `Matcha_0.1.15_x64-setup.exe` 安装后启动 Matcha；安装时自动检查并安装 WebView2 Runtime。
 
-[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.14/docs/platform/MATCHA_DESKTOP.md)
+[使用手册](https://github.com/seokua/Matcha-Launcher/blob/v0.1.15/docs/platform/MATCHA_DESKTOP.md)

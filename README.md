@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器"></p>
 
-Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.14**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
+Matcha 使用 Tauri 2、Svelte 5、TypeScript 和 Rust 管理 Left 4 Dead 2。当前独立版本为 **0.1.15**，沿用 Matcha 界面风格。桌面业务已迁移到 Rust；开发和构建使用 Bun，应用不需要 Node。模型和助手已移除。
 
 ## 使用
 
@@ -52,6 +52,8 @@ bun run desktop:smoke
 ```
 
 Rust 检查包含格式、全目标 Clippy 和测试。桌面冒烟测试使用隔离的游戏夹具与数据目录，不启动真实游戏。性能与资源验证使用 `bun run desktop:smoke -- --performance`。
+
+内存回归使用 `bun run desktop:smoke -- --memory`，需要本机 Steam 已打开并登录。在隔离目录中检查重复及并发好友读取的内存与句柄增长，报告写入 `.tools/memory.json`。
 
 引导回归使用 `bun run desktop:smoke -- --welcome`，验证翻页、回退、配色保留、摘要、跳过和重新打开，以及更新失败提示、L4N 开关与下次加载数量。测试服务器关闭自动依赖发现，避免热重载打断检查。
 

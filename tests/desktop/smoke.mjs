@@ -13,10 +13,12 @@ import { verifyWelcome, verifyL4nToggle } from './welcome.mjs';
 import { verifyVpkRename } from './vpk-rename.mjs';
 import { verifyGameWindow } from './game-window.mjs';
 import { verifyMapCollections, collectionFixtureSettings } from './map-collections.mjs';
+import { verifyMemory } from './memory.mjs';
 
 const project=fileURLToPath(new URL('../../',import.meta.url));
 const workshopNetwork=process.argv.includes('--workshop-network');
 const performanceOnly=process.argv.includes('--performance');
+const memoryOnly=process.argv.includes('--memory');
 const revealOnly=process.argv.includes('--reveal');
 const workshopDownload=process.argv.includes('--workshop-download');
 const serverConnect=process.argv.includes('--server-connect');
@@ -105,7 +107,7 @@ try {
     await sleep(100);
   }
   if(!ipcReady){const debug=await send('Runtime.evaluate',{returnByValue:true,expression:"({url:location.href,title:document.title,html:document.documentElement.outerHTML.slice(0,1600)})"});throw Error('Tauri IPC did not initialize: '+JSON.stringify(debug));}
-  if(!workshopDownload&&!serverConnect&&!welcomeOnly&&!gameWindowOnly) {
+  if(!workshopDownload&&!serverConnect&&!welcomeOnly&&!gameWindowOnly&&!memoryOnly) {
   const probe=await send('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:
     "(async()=>{const call=(command,params={})=>window.__TAURI_INTERNALS__.invoke('beacon_call',{command,params});const r=await call('snapshot');const config=await call('game-settings-set',{display:{mode:'default',width:null,height:null,refreshHz:null},fpsMax:144,novid:true,console:false,highPriority:false,extraArgs:'',autoexec:{enabled:true,values:{volume:'0.35'},extra:''}});const rejected=await call('nonexistent-command');const removed=!rejected.ok&&rejected.error?.code==='unsupported_capability';const bili=await call('bilibili-search',{keyword:''});const nativeBilibili=!bili.ok&&bili.error?.code==='invalid_argument';return {ok:r.ok,fixture:r.result?.mods?.some(m=>m.title==='Native smoke'),config:config.ok&&config.result?.effective?.modded?.includes('144'),removed,nativeBilibili,errors:{snapshot:r.error,config:config.error,rejected:rejected.error,bilibili:bili.error}}})()"});
   const value=probe.result?.result?.value;
@@ -184,6 +186,8 @@ try {
         {...process.env,MATCHA_REVEAL_FOLDER:folder,MATCHA_REVEAL_SELECTED:selected});
     }
     assert.equal((await ipc('reveal-path',{path:path.join(folder,'missing.vpk')})).error?.code,'path_missing');
+  } else if(memoryOnly) {
+    await verifyMemory({evaluate,ipc,pid:app.pid,project});
   } else if(performanceOnly) {
     await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='跳过')?.click()");
     assert.equal(await evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/src/lib/pages/Mods.svelte'))"),false,'Mods loaded before navigation');
@@ -272,7 +276,7 @@ try {
   if(welcomeOnly) console.log(JSON.stringify({welcomeIntro:true,gameEnvironment:true,appearance:true,summary:true,reopen:true,skip:true,updateFailureMessage:true,l4nToggle:true,nextLaunchCount:true,gracefulExit:true}));
   if(gameWindowOnly) console.log(JSON.stringify({gameStop:true,windowRestore:true,closeToTray:true,hiddenAfterGameExit:true,repeatedClose:true,gracefulExit:true}));
   if(!serverConnect&&!welcomeOnly&&!vpkRenameOnly&&!gameWindowOnly&&!mapCollectionsOnly) {
-  console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
+  console.log(JSON.stringify(workshopDownload ? {desktopIPC:true,steamFriends:true,pastedWorkshopLink:true,cancelRetry:true,gracefulExit:true} : revealOnly ? {desktopIPC:true,explorerFolder:true,explorerSelection:true,unicodeSpacesCommas:true,forwardSlashes:true,missingPath:true,gracefulExit:true} : memoryOnly ? {desktopIPC:true,steamFriendMemory:true,gracefulExit:true} : performanceOnly ? {desktopIPC:true,lightweightGameStatus:true,lazyPages:true,font:true,music:true,gracefulExit:true} : workshopNetwork ? {desktopIPC:true,workshopPrimary:true,workshopBackup:true,workshopDNS:true,cdnSelection:true,thumbnail:true,settingsUI:true,gracefulExit:true} : {desktopIPC:true,nativeMods:true,nativeGameSettings:true,nativeBilibili:true,nativeBrowserImport:true,nativeStorageMove:true,cookiesPreserved:true,modelRemoved:true,gracefulExit:true}));
   }
 } catch (error) {
   const log = await fs.readFile(path.join(base,'data','logs','desktop-service.log'),'utf8').catch(()=> '');
